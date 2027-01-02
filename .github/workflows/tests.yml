@@ -96,6 +96,7 @@ jobs:
       PHP_VERSION: ${{ matrix.php-versions }}
       DB_TYPE: ${{ matrix.db-type }}
       CHECK_FOR_UPDATES: false  # Disable update checks for tests
+      PARATEST_PROCESSES: 4  # The number of CPU cores of the runners
       # Only collect coverage in a few jobs, as it slows down the test run considerably
       COLLECT_COVERAGE: ${{ matrix.php-versions == '8.5' && matrix.db-type != 'postgres' }}
 
@@ -195,12 +196,25 @@ jobs:
       - name: Load fixtures
         run: php bin/console --env test partdb:fixtures:load -n
 
+      # Every ParaTest worker needs its own database, whose name ends with its TEST_TOKEN (see config/packages/doctrine.yaml).
+      # For SQLite the copies are created by tests/bootstrap.php. The database without token is still needed for the
+      # command tests below.
+      - name: Prepare databases for the parallel test workers
+        run: |
+          for token in $(seq 1 $PARATEST_PROCESSES); do
+            export TEST_TOKEN=$token
+            php bin/console --env test doctrine:database:create --if-not-exists -n
+            php bin/console --env test doctrine:migrations:migrate -n
+            php bin/console --env test partdb:fixtures:load -n
+          done
+        if: matrix.db-type != 'sqlite'
+
       - name: Run PHPunit
         run: |
           if [ "$COLLECT_COVERAGE" = "true" ]; then
-            ./bin/phpunit --coverage-clover=coverage.xml
+            vendor/bin/paratest -p$PARATEST_PROCESSES --coverage-clover=coverage.xml
           else
-            ./bin/phpunit
+            vendor/bin/paratest -p$PARATEST_PROCESSES
           fi
 
       - name: Upload coverage
