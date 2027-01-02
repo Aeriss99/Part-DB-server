@@ -22,6 +22,7 @@ declare(strict_types=1);
 
 namespace App\DependencyInjection;
 
+use Symfony\Component\Config\Resource\FileResource;
 use Symfony\Component\DependencyInjection\Attribute\Exclude;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -31,6 +32,10 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
  * Some bundles (like the captcha bundle) use absolute paths as defaults, which differ between installations and cause
  * needless diffs in these committed files. This pass replaces the project directory in them with a placeholder.
  * It must run after the passes of Symfony which dump these files.
+ *
+ * Symfony registers both files as resources of the container cache. As they are rewritten here after the build has
+ * started, the cache would be considered stale immediately, and the container would be rebuilt on every kernel boot.
+ * Therefore, these resources are removed again.
  */
 #[Exclude]
 final class StripProjectDirFromConfigReferencePass implements CompilerPassInterface
@@ -46,6 +51,8 @@ final class StripProjectDirFromConfigReferencePass implements CompilerPassInterf
 
         $projectDir = $container->getParameter('kernel.project_dir');
 
+        $files = [];
+
         foreach (self::FILES as $filename) {
             $file = $projectDir.'/config/'.$filename;
             if (!is_file($file) || !is_writable($file)) {
@@ -58,6 +65,14 @@ final class StripProjectDirFromConfigReferencePass implements CompilerPassInterf
             if ($stripped !== $content) {
                 file_put_contents($file, $stripped);
             }
+
+            $files[] = realpath($file);
         }
+
+        $container->setResources(array_filter(
+            $container->getResources(),
+            static fn ($resource): bool => !$resource instanceof FileResource
+                || !in_array($resource->getResource(), $files, true),
+        ));
     }
 }
