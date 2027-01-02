@@ -111,7 +111,7 @@ final class Version20261119120000 extends AbstractMultiPlatformMigration
             $this->addSql(sprintf('ALTER TABLE %s ADD COLUMN alternative_names TEXT DEFAULT NULL', $source['table']));
             // The old format has a trailing comma
             $this->addSql(sprintf(
-                "UPDATE %1$s SET alternative_names = (SELECT STRING_AGG(a.name, ',' ORDER BY a.sort_index, a.id) || ',' FROM alternative_names a WHERE a.type = %2$d AND a.element_id = %1$s.id)",
+                'UPDATE %1$s SET alternative_names = (SELECT STRING_AGG(a.name, \',\' ORDER BY a.sort_index, a.id) || \',\' FROM alternative_names a WHERE a.type = %2$d AND a.element_id = %1$s.id)',
                 $source['table'], $source['type']
             ));
         }

@@ -97,6 +97,24 @@ final class AlternativeNamesMigrationTest extends TestCase
         $this->assertNotContains('alternative_names', $this->getColumns('categories'));
     }
 
+    public function testPostgreSQLDownRestoresNamesOfAllTables(): void
+    {
+        $migration = new Version20261119120000($this->connection, new NullLogger());
+        $migration->postgreSQLDown(new Schema());
+        $statements = array_map(static fn ($query) => $query->getStatement(), $migration->getSql());
+
+        foreach (self::TABLES as $type => $table) {
+            $add = array_search(sprintf('ALTER TABLE %s ADD COLUMN alternative_names TEXT DEFAULT NULL', $table), $statements, true);
+            $this->assertIsInt($add);
+            //The names must be copied back after the column was added
+            $this->assertSame(
+                'UPDATE '.$table.' SET alternative_names = (SELECT STRING_AGG(a.name, \',\' ORDER BY a.sort_index, a.id) || \',\' FROM alternative_names a WHERE a.type = '.$type.' AND a.element_id = '.$table.'.id)',
+                $statements[$add + 1]
+            );
+        }
+        $this->assertSame('DROP TABLE alternative_names', end($statements));
+    }
+
     /**
      * @param class-string<AbstractMultiPlatformMigration> $class
      */
