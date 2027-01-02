@@ -23,6 +23,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Controller\AdminPages;
 
+use App\Entity\Parts\Category;
 use App\Entity\LabelSystem\LabelProfile;
 use App\Entity\UserSystem\Group as UserGroup;
 use App\Entity\UserSystem\User;
@@ -135,5 +136,42 @@ final class AdminPageCloneTest extends WebTestCase
             $this->assertSame($allowed, ($clone instanceof User ? $clone->getGroup() : $clone->getParent()) !== null);
             $this->assertTrue($element->getPermissions()->getPermissionValue('parts', 'delete'));
         }
+    }
+
+    /**
+     * The alternative names must be copied, otherwise changing them on the clone removes them from the original.
+     */
+    #[DataProvider('alternativeNamesProvider')]
+    public function testCloneDoesNotChangeAlternativeNamesOfOriginal(?string $submitted, array $expected): void
+    {
+        $client = $this->createAdminClient();
+
+        $original = new Category();
+        $original->setName('original');
+        $original->setAlternativeNames(['A', 'B']);
+        $this->em()->persist($original);
+        $this->em()->flush();
+        $originalId = $original->getID();
+        $this->em()->clear();
+
+        $crawler = $client->request('GET', '/en/category/'.$originalId.'/clone');
+        $form = $crawler->filter('form[name="category_admin_form"]')->form();
+        $form['category_admin_form[name]'] = 'cloned';
+        if ($submitted !== null) {
+            $form['category_admin_form[alternative_names]'] = $submitted;
+        }
+        $client->submit($form);
+        $this->assertResponseRedirects();
+
+        $this->em()->clear();
+        $repo = $this->em()->getRepository(Category::class);
+        $this->assertSame(['A', 'B'], $repo->find($originalId)->getAlternativeNames());
+        $this->assertSame($expected, $repo->findOneBy(['name' => 'cloned'])->getAlternativeNames());
+    }
+
+    public static function alternativeNamesProvider(): \Iterator
+    {
+        yield 'unchanged' => [null, ['A', 'B']];
+        yield 'edited' => ["A\tC", ['A', 'C']];
     }
 }

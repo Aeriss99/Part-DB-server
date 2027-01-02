@@ -153,6 +153,13 @@ abstract class AbstractStructuralDBElement extends AttachmentContainingDBElement
             foreach ($parameters as $parameter) {
                 $this->addParameter(clone $parameter);
             }
+
+            //Deep clone alternative names, otherwise changing them on the clone would change the original element
+            $alternative_names = $this->alternative_names;
+            $this->alternative_names = new ArrayCollection();
+            foreach ($alternative_names as $alternative_name) {
+                $this->alternative_names->add((clone $alternative_name)->setElement($this));
+            }
         }
         parent::__clone();
     }

@@ -76,6 +76,12 @@ abstract class AbstractAlternativeName
      */
     protected ?AbstractDBElement $element = null;
 
+    public function __clone()
+    {
+        //Set ID to null, so that a new entry is created
+        $this->id = null;
+    }
+
     public function getId(): ?int
     {
         return $this->id;
