@@ -30,6 +30,7 @@ use App\Services\System\UpdateExecutor;
 use Psr\Log\NullLogger;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -480,9 +481,13 @@ final class UpdateExecutorTest extends KernelTestCase
 
     private function getPidOfEndedProcess(): int
     {
-        $process = new Process(['true']);
+        //The process has to be still running while the PID is retrieved, so let it wait until its input is closed
+        $input = new InputStream();
+        $process = new Process(['cat']);
+        $process->setInput($input);
         $process->start();
         $pid = $process->getPid();
+        $input->close();
         $process->wait();
 
         return (int) $pid;

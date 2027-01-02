@@ -761,7 +761,7 @@ final class ProjectControllerTest extends WebTestCase
         $request->setBuildsPartLot($buildsLot);
 
         //Another request marks the stock as unknown in the meantime. The loaded lot does not know about it.
-        $this->entityManager->getConnection()->executeStatement('UPDATE part_lots SET instock_unknown = 1 WHERE id = ?', [$componentLot->getID()]);
+        $this->entityManager->getConnection()->executeStatement('UPDATE part_lots SET instock_unknown = TRUE WHERE id = ?', [$componentLot->getID()]);
 
         try {
             self::getContainer()->get(ProjectBuildHelper::class)->doBuildAndSave($request);
