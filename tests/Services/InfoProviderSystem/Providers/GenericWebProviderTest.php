@@ -125,7 +125,7 @@ class GenericWebProviderTest extends TestCase
             new MockHttpClient(new MockResponse($html)),
             SettingsTestHelper::createSettingsDummy(GenericWebProviderSettings::class),
             $helper,
-            $this->createMock(SubmittedPageStorage::class),
+            $this->createStub(SubmittedPageStorage::class),
         );
 
         $part = $provider->getDetails('https://8.8.8.8/product', [GenericWebProvider::OPTION_SKIP_DELEGATION => true]);

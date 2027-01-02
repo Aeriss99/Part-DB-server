@@ -21,7 +21,7 @@ final class PlannedBuildTreeBuilderTest extends TestCase
         $security = $this->createStub(Security::class);
         $security->method('isGranted')->willReturn($granted);
 
-        $repository = $this->createMock(EntityRepository::class);
+        $repository = $this->createStub(EntityRepository::class);
         $repository->method('findBy')->willReturnCallback(function (array $criteria) use ($plannedBuilds): array {
             //Only plans that are still planned are shown in the tree
             $this->assertSame(['status' => PlannedBuildStatus::PLANNED], $criteria);

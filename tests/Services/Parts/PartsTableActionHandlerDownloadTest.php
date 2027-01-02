@@ -50,7 +50,7 @@ final class PartsTableActionHandlerDownloadTest extends TestCase
         $security = $this->createStub(Security::class);
         $security->method('isGranted')->willReturn(true);
 
-        $submitHandler = $this->createMock(AttachmentSubmitHandler::class);
+        $submitHandler = $this->createStub(AttachmentSubmitHandler::class);
         $submitHandler->method('handleUpload')->willReturnCallback(
             function (Attachment $attachment, ?AttachmentUpload $upload) use ($onUpload): Attachment {
                 $this->assertNotNull($upload);

@@ -17,7 +17,7 @@ final class ReadableAttachmentRestrictorTest extends KernelTestCase
 {
     private function createRestrictor(array $deniedClasses): ReadableAttachmentRestrictor
     {
-        $security = $this->createMock(Security::class);
+        $security = $this->createStub(Security::class);
         $security->method('isGranted')->willReturnCallback(
             static fn (string $attr, mixed $subject): bool => $attr === 'read' && !in_array($subject, $deniedClasses, true)
         );
