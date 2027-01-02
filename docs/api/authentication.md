@@ -35,6 +35,9 @@ tokens as you want and also delete them again.
 When deleting a token, it is immediately invalidated and can not be used anymore, which means that the application can
 not access the API anymore with this token.
 
+Part-DB stores only a hash of the token in the database. Therefore, the token is only shown once directly after you have
+created it. If you lose it, delete the token and create a new one.
+
 ### Token permissions and scopes
 
 API tokens are ultimately limited by the permissions of the user, which belongs to the token. That means that the token
@@ -62,6 +65,12 @@ The following token scopes are available:
   should only be used for trusted applications, which need to access sensitive data and perform administrative actions.
 * **Full**: The token can do anything the user can do, including changing the user's password and creating new tokens. This
   should only be used for highly trusted applications!!
+
+Tokens with the Read-Only, Edit or Admin scope can only be used for the interfaces meant for applications: the REST API,
+the KiCad API, the MCP server and the attachment files (view and download links) and thumbnails referenced by them. The
+normal web pages of Part-DB respond with a `403 Forbidden` error. Only tokens with the **Full** scope can access web
+pages too, except for a few security-relevant ones (like the user settings), which always require a login in the browser.
+The same applies to [OAuth2]({% link api/oauth.md %}) access tokens.
 
 Please note, that in early versions of the API, there might be no endpoints yet, to really perform the actions, which
 would be allowed by the token scope.

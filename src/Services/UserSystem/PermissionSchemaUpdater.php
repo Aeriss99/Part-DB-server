@@ -45,6 +45,24 @@ class PermissionSchemaUpdater
     }
 
     /**
+     * Check if the given user, its group or any parent of the group needs an update of its permission schema.
+     */
+    public function isSchemaUpdateNeededRecursively(User $user): bool
+    {
+        if ($this->isSchemaUpdateNeeded($user)) {
+            return true;
+        }
+
+        for ($group = $user->getGroup(); $group instanceof Group; $group = $group->getParent()) {
+            if ($this->isSchemaUpdateNeeded($group)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Upgrades the permission schema of the given user/group to the chosen version.
      * Please note that this function does not flush the changes to DB!
      * @return bool True, if an upgrade was done, false if it was not needed.
@@ -225,6 +243,23 @@ class PermissionSchemaUpdater
         if (!$permissions->isAnyOperationOfPermissionSet('custom_views')) {
             $permissions->setPermissionValue('custom_views', 'create', $permissions->getPermissionValue('parts', 'read'));
             $permissions->setPermissionValue('custom_views', 'share', $permissions->getPermissionValue('config', 'change_system_settings'));
+        }
+    }
+
+    private function upgradeSchemaToVersion8(HasPermissionsInterface $holder): void //@phpstan-ignore-line This is called via reflection
+    {
+        $permissions = $holder->getPermissions();
+
+        //Reading projects requires reading parts now. Apply the same change, which saving the user/group would do (via
+        //alsoSet): parts.read and everything it requires is allowed, even if it was denied before.
+        if ($permissions->getPermissionValue('projects', 'read') !== PermissionData::ALLOW
+            || $permissions->getPermissionValue('parts', 'read') === PermissionData::ALLOW) {
+            return;
+        }
+
+        foreach (['parts', 'storelocations', 'footprints', 'categories', 'suppliers', 'manufacturers', 'currencies',
+            'attachment_types', 'measurement_units', 'part_custom_states', 'tags'] as $permission) {
+            $permissions->setPermissionValue($permission, 'read', PermissionData::ALLOW);
         }
     }
 }

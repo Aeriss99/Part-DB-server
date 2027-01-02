@@ -43,7 +43,7 @@ namespace App\Services\LogSystem;
 
 use App\Entity\Attachments\AttachmentContainingDBElement;
 use App\Entity\Base\AbstractDBElement;
-use App\Entity\Base\AbstractStructuralDBElement;
+use App\Entity\Contracts\HasParametersInterface;
 use App\Entity\Parts\Part;
 use App\Entity\ProjectSystem\Project;
 
@@ -77,7 +77,7 @@ class HistoryHelper
             }
         }
 
-        if ($element instanceof Part || $element instanceof AbstractStructuralDBElement) {
+        if ($element instanceof HasParametersInterface) {
             $array = array_merge($array, $element->getParameters()->toArray());
         }
 

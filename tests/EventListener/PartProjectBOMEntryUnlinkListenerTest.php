@@ -31,7 +31,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 
 /**
- * Integration test for PartProjectBOMEntryUnlinkListener. Both tests need DATABASE_SQLITE_ENFORCE_FOREIGN_KEYS
+ * Integration test for PartProjectBOMEntryUnlinkListener. Both tests need SQLite foreign keys
  * to actually be enforced (see SQLiteForeignKeysMiddlewareWrapper) to be meaningful - without it, a broken
  * listener would silently leave a dangling id_part reference instead of failing loudly.
  */
@@ -144,5 +144,53 @@ final class PartProjectBOMEntryUnlinkListenerTest extends KernelTestCase
         self::assertNull($this->entityManager->getRepository(Part::class)->find($partId));
         self::assertNull($this->entityManager->getRepository(Project::class)->find($projectId));
         self::assertNull($this->entityManager->getRepository(ProjectBOMEntry::class)->find($entryId));
+    }
+
+    public function testNamesOfUnlinkedEntriesAreUniqueAndNotTooLong(): void
+    {
+        $category = $this->entityManager->getRepository(Category::class)->find(1);
+        $project = new Project();
+        $project->setName('Listener Test Project (names)');
+        $this->entityManager->persist($project);
+
+        $parts = [];
+        foreach (['Same name', 'same NAME', str_repeat('ä', 200)] as $name) {
+            $part = new Part();
+            $part->setName($name);
+            $part->setCategory($category);
+            $this->entityManager->persist($part);
+            $parts[] = $part;
+        }
+
+        $entries = [];
+        //The last entry is not linked to a part, but has the name of the first part
+        foreach ([[null, $parts[0]], [null, $parts[1]], [str_repeat('n', 100), $parts[2]], ['Same name', null]] as [$name, $part]) {
+            $entry = (new ProjectBOMEntry())->setQuantity(1.0)->setName($name);
+            $project->addBomEntry($entry);
+            $part?->addProjectBomEntry($entry);
+            $entries[] = $entry;
+        }
+        $this->entityManager->flush();
+
+        foreach ($parts as $part) {
+            $this->entityManager->remove($part);
+        }
+        $this->entityManager->flush();
+
+        $names = [];
+        foreach ($entries as $entry) {
+            $this->entityManager->refresh($entry);
+            $names[] = $entry->getName();
+        }
+        $violations = self::getContainer()->get('validator')->validate($project, null, ['Default', 'project_bom']);
+
+        // Clean up
+        $this->entityManager->remove($project);
+        $this->entityManager->flush();
+
+        self::assertSame('Same name', $names[3]);
+        self::assertEqualsCanonicalizing(['same name (2)', 'same name (3)'], [mb_strtolower($names[0]), mb_strtolower($names[1])]);
+        self::assertSame(255, mb_strlen($names[2]));
+        self::assertCount(0, $violations, (string) $violations);
     }
 }

@@ -33,9 +33,12 @@ class RegisterEventHelper {
             this.registerSpecialCharInput();
         }
 
-        //Initialize ClipboardJS
+        //Initialize ClipboardJS. It listens on the body, which can be replaced by Turbo, but is kept when only a frame is
+        //loaded. So the previous instance has to be destroyed, otherwise they would accumulate.
+        let clipboard = null;
         this.registerLoadHandler(() => {
-            new ClipboardJS('.btn');
+            clipboard?.destroy();
+            clipboard = new ClipboardJS('[data-clipboard-text], [data-clipboard-target]');
         });
 
         this.registerModalDropRemovalOnFormSubmit();
@@ -105,7 +108,14 @@ class RegisterEventHelper {
 
     registerSpecialCharInput() {
         const keydownHandler = function(event) {
-            let use_special_char = event.altKey;
+            const input = event.target;
+            if (!(input instanceof HTMLInputElement) || !input.matches('input[type=text], input[type=search]')
+                || input.readOnly || input.disabled) {
+                return;
+            }
+
+            //AltGr is reported as Ctrl + Alt on some systems, and is needed to type normal characters like @ or {
+            let use_special_char = event.altKey && !event.ctrlKey && !event.getModifierState('AltGraph');
 
             let greek_char = "";
             if (use_special_char){
@@ -324,19 +334,20 @@ class RegisterEventHelper {
 
                 if(greek_char=="") return;
 
-                const txt = event.currentTarget;
-                const caretPos = txt.selectionStart;
-                const textAreaTxt = txt.value;
-                txt.value = textAreaTxt.substring(0, caretPos) + greek_char + textAreaTxt.substring(caretPos);
+                //Otherwise the browser would handle the key combination too (e.g. open its menu)
+                event.preventDefault();
+
+                //This behaves like the character was typed: It replaces the selection, keeps the caret behind the new
+                //character, triggers an input event and can be undone.
+                if (!document.execCommand('insertText', false, greek_char)) {
+                    input.setRangeText(greek_char, input.selectionStart, input.selectionEnd, 'end');
+                    input.dispatchEvent(new Event('input', {bubbles: true}));
+                }
             }
         };
 
-        this.registerLoadHandler(() => {
-            document.querySelectorAll('input[type=text], input[type=search]').forEach(input => {
-                input.removeEventListener('keydown', keydownHandler);
-                input.addEventListener('keydown', keydownHandler);
-            });
-        });
+        //Listen on the document, so it also works for inputs that are added later (e.g. new rows of a table)
+        document.addEventListener('keydown', keydownHandler);
     }
 }
 

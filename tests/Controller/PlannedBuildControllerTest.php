@@ -27,6 +27,8 @@ use Symfony\Component\Validator\Validator\ValidatorInterface;
 
 final class PlannedBuildControllerTest extends WebTestCase
 {
+    use CsrfTokenTestTrait;
+
     private EntityManagerInterface $entityManager;
 
     private KernelBrowser $client;
@@ -270,7 +272,9 @@ final class PlannedBuildControllerTest extends WebTestCase
         $this->assertSame(['PBBT part'], self::partNames($this->fetchPartsTable($planned_build_id)));
 
         //A built plan can not be built or cancelled again (e.g. by submitting a stale page)
-        $this->client->request('POST', sprintf('/en/planned_build/%d/cancel', $planned_build_id));
+        $this->client->request('POST', sprintf('/en/planned_build/%d/cancel', $planned_build_id), [
+            '_token' => $this->createCsrfToken($this->client, 'cancel'.$planned_build_id),
+        ]);
         $this->assertTrue($this->client->getResponse()->isRedirect());
         $this->entityManager->clear();
         $this->assertSame(PlannedBuildStatus::BUILT, $this->entityManager->find(PlannedBuild::class, $planned_build_id)->getStatus());
@@ -460,6 +464,11 @@ final class PlannedBuildControllerTest extends WebTestCase
                 'UPDATE project_bom_entries SET id_part = ? WHERE id = ?', [$other_part_id, $entry->getID()],
                 'UPDATE project_bom_entries SET id_part = ? WHERE id = ?', [$entry->getPart()->getID(), $entry->getID()],
             ],
+            //Or the quantity of a BOM entry is reduced, so the amounts to reserve would be too high
+            'quantity of a BOM entry' => [
+                'UPDATE project_bom_entries SET quantity = ? WHERE id = ?', [0.5, $entry->getID()],
+                'UPDATE project_bom_entries SET quantity = ? WHERE id = ?', [$entry->getQuantity(), $entry->getID()],
+            ],
             //Or the lot expired in the meantime, so its stock can not be used for the build anymore
             'expired lot' => [
                 'UPDATE part_lots SET expiration_date = ? WHERE id = ?', ['2000-01-01 00:00:00', $lot->getID()],
@@ -527,10 +536,11 @@ final class PlannedBuildControllerTest extends WebTestCase
         $this->entitiesToRemove[] = $user;
 
         $this->client->loginUser($user);
+        $token = $this->createCsrfToken($this->client, 'delete_planned_build'.$planned_build_id);
 
         $this->expectException(AccessDeniedException::class);
         try {
-            $this->client->request('DELETE', sprintf('/en/planned_build/%d', $planned_build_id), ['_token' => 'invalid']);
+            $this->client->request('DELETE', sprintf('/en/planned_build/%d', $planned_build_id), ['_token' => $token]);
         } finally {
             $this->entityManager->clear();
             //The plan is still active and its reservations are intact
@@ -1140,7 +1150,8 @@ final class PlannedBuildControllerTest extends WebTestCase
 
         $crawler = $this->client->request('GET', sprintf('/en/project/%d/edit', $module->getID()));
         $token = $crawler->filter(sprintf('form[action$="/project/%d"] input[name="_token"]', $module->getID()))->attr('value');
-        $this->client->request('DELETE', sprintf('/en/project/%d', $module->getID()), ['_token' => $token]);
+        //Like the real form, so that the redirect is followed with a GET request
+        $this->client->request('POST', sprintf('/en/project/%d', $module->getID()), ['_method' => 'DELETE', '_token' => $token]);
         $this->assertTrue($this->client->getResponse()->isRedirect());
 
         //Not deleted (with the builds part), and the user is told why

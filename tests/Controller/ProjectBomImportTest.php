@@ -113,4 +113,39 @@ final class ProjectBomImportTest extends WebTestCase
         self::assertResponseRedirects();
         self::assertSame(['10k (R_0805)' => 1.0], $this->bom());
     }
+
+    public function testFieldMappingWithNonLatinHeaders(): void
+    {
+        //All of these headers are the same without the special characters
+        $this->upload('generic_csv', "位号,数量,名称\n\"R1,R2,R3\",3,10k\n");
+        $crawler = $this->client->request('GET', "/en/project/$this->projectId/import_bom/map_fields");
+        self::assertResponseIsSuccessful();
+
+        $form = $crawler->filter('select[name="form[delimiter]"]')->closest('form')->form();
+        $targets = ['位号' => 'Designator', '数量' => 'Quantity', '名称' => 'Value'];
+        foreach ($targets as $field => $target) {
+            $form[$crawler->filter('select[data-field="'.$field.'"]')->attr('name')] = $target;
+        }
+        $this->client->submit($form);
+
+        self::assertResponseRedirects();
+        self::assertSame([3.0], array_values($this->bom()));
+    }
+
+    public function testFieldPrioritiesAreUsed(): void
+    {
+        $this->upload('generic_csv', "Designator,Quantity,Value,Part Name\nR1,1,first,second\n");
+        $crawler = $this->client->request('GET', "/en/project/$this->projectId/import_bom/map_fields");
+
+        $form = $crawler->filter('select[name="form[delimiter]"]')->closest('form')->form();
+        foreach (['Designator' => 'Designator', 'Quantity' => 'Quantity', 'Value' => 'Value', 'Part_Name' => 'Value'] as $field => $target) {
+            $form["form[mapping_$field]"] = $target;
+        }
+        //Without the priority, the first column would be used
+        $form['priority_Part_Name'] = '1';
+        $this->client->submit($form);
+
+        self::assertResponseRedirects();
+        self::assertSame(['second'], array_keys($this->bom()));
+    }
 }

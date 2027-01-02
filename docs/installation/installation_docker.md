@@ -19,6 +19,30 @@ where docker is available (especially recommended for Windows and macOS).
 It is recommended to install Part-DB on a 64-bit system, as the 32-bit version of PHP is affected by the
 [Year 2038 problem](https://en.wikipedia.org/wiki/Year_2038_problem) and can not handle dates after 2038 correctly.
 
+{: .info }
+> The docker image was previously only available as `jbtronics/part-db1`. This name still works and receives the same
+> updates and tags as `partdborg/part-db-apache`, so existing installations do not have to be changed. To switch to the
+> new name, just replace the image name in your `docker-compose.yaml`.
+
+## Available images
+
+Part-DB is available as two different docker images, which contain the same Part-DB version and use the same tags
+(e.g. `latest`, `3` or `master`):
+
+| Image                       | Web server                                                    | Notes                                                                   |
+|-----------------------------|---------------------------------------------------------------|-------------------------------------------------------------------------|
+| `partdborg/part-db-apache`  | Apache with PHP-FPM                                           | The image used in the examples on this page                             |
+| `partdborg/part-db`         | [FrankenPHP](https://frankenphp.dev/) (based on Caddy)        | Much faster, as Part-DB is kept in memory, and can provide HTTPS itself |
+
+The images use different paths inside the container, so you can not just replace the image name to switch between them.
+See [FrankenPHP based image](#frankenphp-based-image) for how to use the FrankenPHP image.
+
+{: .note }
+> The examples use the `3` tag, which follows all releases of the 3.x series, but will never jump to a new major
+> version (which can contain breaking changes and needs manual migration steps) on its own. `latest` always points to the
+> newest release, including future major versions. You can also pin an exact version (e.g. `3.0.0`) or a minor series
+> (e.g. `3.0`).
+
 ## `docker compose`
 
 `docker compose` configures the needed images and automatically creates the needed containers and volumes.
@@ -28,7 +52,6 @@ It is recommended to install Part-DB on a 64-bit system, as the 32-bit version o
 3. Create a file named `docker-compose.yaml` with the following content:
 
 ```yaml
-version: '3.3'
 services:
   partdb:
     container_name: partdb
@@ -41,15 +64,10 @@ services:
       - ./public_media:/var/www/html/public/media
       - ./db:/var/www/html/var/db
     restart: unless-stopped
-    image: jbtronics/part-db1:latest
+    image: partdborg/part-db-apache:3
     environment:
       # Put SQLite database in our mapped folder. You can configure some other kind of database here too.
       - DATABASE_URL=sqlite:///%kernel.project_dir%/var/db/app.db
-      # Recommended for new instances: enforce foreign key constraints on the SQLite database (PRAGMA foreign_keys = ON).
-      # SQLite does not enforce them by default. Only enable this on a fresh database - if you are reusing an existing
-      # SQLite database file, first run "partdb:database:check-sqlite-foreign-keys" to check it does not already
-      # contain rows that would violate a foreign key constraint. See the configuration documentation for details.
-      - DATABASE_SQLITE_ENFORCE_FOREIGN_KEYS=1
       # In docker env logs will be redirected to stderr
       - APP_ENV=docker
       # Secret key used to sign cookies and CSRF tokens. MUST be changed to a unique random value before going live!
@@ -58,7 +76,7 @@ services:
 
       # Uncomment this, if you want to use the automatic database migration feature. With this you have you do not have to
       # run the doctrine:migrations:migrate commands on installation or upgrade. A database backup is written to the uploads/
-      # folder (under .automigration-backup), so you can restore it, if the migration fails.
+      # folder (under .automigration-backup), so you can restore it, if the migration fails. Only the 10 newest backups are kept.
       # This feature is currently experimental, so use it at your own risk!
       # - DB_AUTOMIGRATE=true
 
@@ -135,17 +153,18 @@ and watch for the password output
 The docker image uses a SQLite database and all data (database, uploads, and other media) is put into folders relative to
 the `docker-compose.yml`.
 
-### MySQL
+### MariaDB
 
-If you want to use MySQL as a database, you can use the following `docker-compose.yaml`, and follow the steps from above:
+If you want to use a database server instead of SQLite, MariaDB is recommended over MySQL, as it supports
+[natural sorting]({% link installation/choosing_database.md %}#natural-sorting) natively (so that e.g. `R2` is sorted before
+`R10`). You can use the following `docker-compose.yaml`, and follow the steps from above:
 
 {: .warning }
-> You have to replace the values for MYSQL_ROOT_PASSWORD and MYSQL_PASSWORD with your own passwords!!
-> You have to change MYSQL_PASSWORD in the database section and for the DATABASE_URL in the partdb section.
+> You have to replace the values for MARIADB_ROOT_PASSWORD and MARIADB_PASSWORD with your own passwords!!
+> You have to change MARIADB_PASSWORD in the database section and for the DATABASE_URL in the partdb section.
 > Generate a random string for APP_SECRET.
 
 ```yaml
-version: '3.3'
 services:
   partdb:
     container_name: partdb
@@ -158,11 +177,11 @@ services:
       - ./public_media:/var/www/html/public/media
       - ./db:/var/www/html/var/db
     restart: unless-stopped
-    image: jbtronics/part-db1:latest
+    image: partdborg/part-db-apache:3
     depends_on:
       - database
     environment:
-      # Replace SECRET_USER_PASSWORD with the value of MYSQL_PASSWORD from below
+      # Replace SECRET_USER_PASSWORD with the value of MARIADB_PASSWORD from below
       - DATABASE_URL=mysql://partdb:SECRET_USER_PASSWORD@database:3306/partdb
 
       # Secret key used to sign cookies. MUST be changed to a unique random value before going live!
@@ -174,7 +193,7 @@ services:
       
       # Uncomment this, if you want to use the automatic database migration feature. With this you do not have to
       # run the doctrine:migrations:migrate commands on installation or upgrade. A database backup is written to the uploads/
-      # folder (under .automigration-backup), so you can restore it, if the migration fails.
+      # folder (under .automigration-backup), so you can restore it, if the migration fails. Only the 10 newest backups are kept.
       # This feature is currently experimental, so use it at your own risk!
       # - DB_AUTOMIGRATE=true
 
@@ -196,22 +215,26 @@ services:
 
   database:
     container_name: partdb_database
-    image: mysql:8.0
+    image: mariadb:11.8
     restart: unless-stopped
-    command: --default-authentication-plugin=mysql_native_password --log-bin-trust-function-creators=1
     environment:
       # Change this Password
-      MYSQL_ROOT_PASSWORD: SECRET_ROOT_PASSWORD
-      MYSQL_DATABASE: partdb
-      MYSQL_USER: partdb
-      MYSQL_PASSWORD: SECRET_USER_PASSWORD
-    # Uncomment the following line if you need to access, your MySQL database from outside of docker (e.g. for debugging), normally you should leave that disabled
+      MARIADB_ROOT_PASSWORD: SECRET_ROOT_PASSWORD
+      MARIADB_DATABASE: partdb
+      MARIADB_USER: partdb
+      MARIADB_PASSWORD: SECRET_USER_PASSWORD
+    # Uncomment the following line if you need to access your MariaDB database from outside of docker (e.g. for debugging), normally you should leave that disabled
     #ports:
     #  - '4306:3306'
     volumes:
-      - ./mysql:/var/lib/mysql
+      - ./mariadb:/var/lib/mysql
 
 ```
+
+{: .warning }
+> If you already use the `mysql:8.0` image from an older version of this guide, do **not** just replace the image name.
+> MariaDB can not use the data folder of MySQL 8.0, so you have to export your database and import it into a new, empty
+> MariaDB container. MySQL still works with Part-DB, but MySQL 8.0 does not receive security updates anymore since April 2026.
 
 ### Installing additional composer packages
 
@@ -270,7 +293,7 @@ To enable this feature, add a Watchtower service to your `docker-compose.yaml` a
 services:
   partdb:
     container_name: partdb
-    image: jbtronics/part-db1:latest
+    image: partdborg/part-db-apache:3
     labels:
       - com.centurylinklabs.watchtower.enable=true
     environment:
@@ -302,9 +325,110 @@ services:
 
 Once configured, the Update Manager page will show the Watchtower connection status and provide an **Update via Watchtower** button when a new version is available. Clicking it triggers Watchtower to pull the latest image and recreate the Part-DB container automatically.
 
+## FrankenPHP based image
+
+The `partdborg/part-db` image uses [FrankenPHP](https://frankenphp.dev/) instead of Apache and PHP-FPM, and is **much
+faster** than the Apache based image. With PHP-FPM, Part-DB has to be started again for every single request: the framework
+is booted and all needed services are created, before the actual work begins. FrankenPHP runs in worker mode instead, where
+Part-DB is started only once and then stays in memory to handle many requests. This removes the startup time from every
+request, so that pages, tables and API requests respond noticeably quicker.
+
+How much you gain depends on your system and the page. Time spent on database queries stays the same, so pages which are
+slow because of a very large database or a slow database server benefit less.
+
+Follow the [`docker compose` steps](#docker-compose) from above, but use the following `docker-compose.yaml`:
+
+```yaml
+services:
+  partdb:
+    container_name: partdb
+    # By default Part-DB will be running under Port 8080, you can change it here
+    ports:
+      - '8080:80'
+    volumes:
+      # The paths inside the container are different from the ones of the Apache based image!
+      - ./uploads:/app/uploads
+      - ./public_media:/app/public/media
+      - ./db:/app/var/db
+    restart: unless-stopped
+    image: partdborg/part-db:3
+    environment:
+      # Serve Part-DB via HTTP on port 80 for all host names. See below for how to use HTTPS.
+      - SERVER_NAME=:80
+      # Put SQLite database in our mapped folder. You can configure some other kind of database here too.
+      - DATABASE_URL=sqlite:///%kernel.project_dir%/var/db/app.db
+      # In docker env logs will be redirected to stderr
+      - APP_ENV=docker
+      # Secret key used to sign cookies and CSRF tokens. MUST be changed to a unique random value before going live!
+      # Generate one with: openssl rand -hex 32
+      - APP_SECRET=CHANGE_ME
+
+      # Database migrations are executed automatically on startup. Uncomment this, if you want to run them yourself
+      # - DB_AUTOMIGRATE=false
+
+      # All other environment variables from the examples above can be used here too
+```
+
+{: .important }
+> Your data must be mapped to the folders below `/app`. If you use the `/var/www/html` paths of the Apache based image,
+> your data is not saved in the mapped folders, and is lost when the container is recreated.
+
+### Differences to the Apache based image
+
+* **Paths**: Part-DB is located in `/app` instead of `/var/www/html`.
+* **Database migrations**: The database is created and migrated automatically when the container starts, so you can skip
+  the `doctrine:migrations:migrate` steps on installation and updates. Before existing databases are migrated, a backup is
+  written to `uploads/.automigration-backup/` (only the 10 newest backups are kept). If the backup fails, the migration is not executed and the container
+  stops. Set `DB_AUTOMIGRATE=false` to disable the automatic migration.
+* **Initial password**: The password of the `admin` user is printed to the container log on the first start. You can show it
+  with `docker compose logs partdb`.
+* **File permissions**: Part-DB runs as `www-data` (UID 33), like in the Apache based image. The container changes the owner of
+  the mounted folders on startup. If this is not possible (e.g. on some network shares), you have to ensure that this
+  user can write to them.
+
+### HTTPS
+
+If you set `SERVER_NAME` to a domain name, the image provides HTTPS and requests a certificate from Let's Encrypt
+automatically. For this the domain must point to your server, and the ports 80 and 443 must be reachable from the
+internet:
+
+```yaml
+services:
+  partdb:
+    # ... your existing options ...
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    volumes:
+      # ... your existing volumes ...
+
+      # The certificates are stored here
+      - ./caddy_data:/data
+      - ./caddy_config:/config
+    environment:
+      # ... your existing environment variables ...
+      - SERVER_NAME=part-db.example.invalid
+      - DEFAULT_URI=https://part-db.example.invalid/
+```
+
+If you do not set `SERVER_NAME`, it defaults to `localhost` and uses a self-signed certificate, so Part-DB is only
+reachable via `https://localhost`. If you use a [reverse proxy]({% link installation/reverse-proxy.md %}) which handles
+HTTPS, keep `SERVER_NAME=:80`.
+
+### Switch from the Apache based image
+
+1. Make a backup of your database and data folders.
+2. Stop the container with `docker compose down`.
+3. Change the image to `partdborg/part-db`, replace `/var/www/html` with `/app` in all volumes and add `SERVER_NAME=:80` to
+   the environment variables.
+4. If `DATABASE_URL` contains an absolute path below `/var/www/html`, adjust it too. Paths using `%kernel.project_dir%` can
+   stay unchanged.
+5. Start the container with `docker compose up -d`. Pending database migrations are executed automatically.
+
 ## Direct use of docker image
 
-You can use the `jbtronics/part-db1:master` image directly. You have to expose port 80 to a host port and configure
+You can use the `partdborg/part-db-apache:master` image directly. You have to expose port 80 to a host port and configure
 volumes for `/var/www/html/uploads` and `/var/www/html/public/media`.
 
 If you want to use SQLite database (which is default), you have to configure Part-DB to put the database file in a

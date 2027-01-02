@@ -347,13 +347,16 @@ class BulkInfoProviderImportController extends AbstractController
      * This is the bulk version of the refresh button on a part: no search step is needed, as every part already
      * knows where it came from, so the job is created with its results filled in and the user lands directly in the
      * review step, where the parts can be applied one by one or all at once.
+     *
+     * The submitted form of the parts table is redirected to this (see PartsTableActionHandler), including its CSRF token.
      */
-    #[Route('/refresh', name: 'bulk_info_provider_refresh')]
+    #[Route('/refresh', name: 'bulk_info_provider_refresh', methods: ['POST'])]
+    #[IsCsrfTokenValid('table_action', '_token')]
     public function refresh(Request $request): Response
     {
         $this->denyAccessUnlessGranted('@info_providers.create_parts');
 
-        $ids = $request->query->get('ids');
+        $ids = $request->request->getString('ids');
         if (!$ids) {
             $this->addFlash('error', 'No parts selected for bulk refresh');
             return $this->redirectToRoute('homepage');
@@ -766,7 +769,7 @@ class BulkInfoProviderImportController extends AbstractController
 
             return $this->json([
                 'success' => true,
-                'message' => sprintf('Applied provider data to "%s"', $part->getName()),
+                'message' => $this->translator->trans('info_providers.bulk_import.quick_apply.success', ['%name%' => $part->getName()]),
                 'part_id' => $partId,
                 'provider_key' => $providerKey,
                 'provider_id' => $providerId,
@@ -814,7 +817,7 @@ class BulkInfoProviderImportController extends AbstractController
             $part = $jobPart->getPart();
 
             if (!$this->isGranted('edit', $part)) {
-                $errors[] = sprintf('No edit permission for "%s"', $part->getName());
+                $errors[] = $this->translator->trans('info_providers.bulk_import.quick_apply_all.no_permission', ['%name%' => $part->getName()]);
                 $failed++;
                 continue;
             }
@@ -861,7 +864,10 @@ class BulkInfoProviderImportController extends AbstractController
                     'part_name' => $part->getName(),
                     'error' => $e->getMessage(),
                 ]);
-                $errors[] = sprintf('Failed for "%s": %s', $part->getName(), ProviderErrorMessage::fromException($e));
+                $errors[] = $this->translator->trans('info_providers.bulk_import.quick_apply_all.part_failed', [
+                    '%name%' => $part->getName(),
+                    '%error%' => ProviderErrorMessage::fromException($e),
+                ]);
                 $failed++;
             }
         }

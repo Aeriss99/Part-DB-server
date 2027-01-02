@@ -55,14 +55,11 @@ class AttachmentNormalizer implements NormalizerInterface, NormalizerAwareInterf
         $context[self::ALREADY_CALLED] = true;
 
         $data = $this->normalizer->normalize($object, $format, $context);
-        $data['internal_path'] = $this->attachmentURLGenerator->getInternalViewURL($object);
+        //Link the file itself: The viewer pages are only meant for the browser, and are not accessible for restricted API tokens
+        $data['internal_path'] = $this->attachmentURLGenerator->getInternalViewURL($object, false);
 
         //Add thumbnail url if the attachment is a picture
         $data['thumbnail_url'] = $object->isPicture() ? $this->attachmentURLGenerator->getThumbnailURL($object) : null;
-
-        //For backwards compatibility reasons
-        //Deprecated: Use internal_path and external_path instead
-        $data['media_url'] = $data['internal_path'] ?? $object->getExternalPath();
 
         return $data;
     }

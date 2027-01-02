@@ -48,8 +48,9 @@ use Symfony\Component\Serializer\Attribute\Groups;
         'info_provider_write:read',
         'part:read', 'api:basic:read', 'provider_reference:read',
         'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read',
-        'eda_info:read',
-    ]],
+        'eda_info:read', 'part_assoc:read',
+    //A unique name, so that the schemas nested in it do not replace the ones of their own endpoints
+    ], 'openapi_definition_name' => 'InfoProvider-Read'],
     operations: [
         new Post(
             uriTemplate: '/info_providers/update_part',
@@ -94,7 +95,7 @@ use Symfony\Component\Serializer\Attribute\Groups;
                 .'list of fields that actually changed. Use dry_run: true to preview the changes without saving. '
                 .'Pass provider_key and provider_id to update from a different provider part than the one the part '
                 .'is linked to.',
-            annotations: ['readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => false, 'openWorldHint' => true],
+            annotations: ['readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => false, 'openWorldHint' => true],
             security: 'is_granted("@info_providers.create_parts")',
             input: InfoProviderUpdatePartInput::class,
             validate: true,

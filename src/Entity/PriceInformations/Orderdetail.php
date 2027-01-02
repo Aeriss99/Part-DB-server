@@ -23,11 +23,10 @@ declare(strict_types=1);
 
 namespace App\Entity\PriceInformations;
 
+use App\Validator\Constraints\FiniteNumber;
 use ApiPlatform\Doctrine\Common\Filter\DateFilterInterface;
-use ApiPlatform\Doctrine\Orm\Filter\BooleanFilter;
 use ApiPlatform\Doctrine\Orm\Filter\DateFilter;
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Metadata\ApiFilter;
+use ApiPlatform\Doctrine\Orm\Filter\ExactFilter;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
@@ -35,9 +34,13 @@ use ApiPlatform\Metadata\GetCollection;
 use ApiPlatform\Metadata\Link;
 use ApiPlatform\Metadata\Patch;
 use ApiPlatform\Metadata\Post;
+use ApiPlatform\Metadata\QueryParameter;
 use ApiPlatform\OpenApi\Model\Operation;
 use ApiPlatform\Serializer\Filter\PropertyFilter;
+use App\ApiPlatform\Filter\EntityFilter;
 use App\ApiPlatform\Filter\LikeFilter;
+use App\ApiPlatform\Filter\MultiSortFilter;
+use App\ApiPlatform\OrderdetailPropertyNameConverter;
 use App\Validator\Constraints\UniqueObjectCollection;
 use Doctrine\DBAL\Types\Types;
 use App\Entity\Base\AbstractDBElement;
@@ -49,10 +52,13 @@ use App\Entity\Parts\Supplier;
 use DateTimeImmutable;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
+use App\EntityListeners\TreeCacheInvalidationListener;
 use Doctrine\ORM\Mapping as ORM;
 use SortDirection;
 use Symfony\Bridge\Doctrine\Validator\Constraints\UniqueEntity;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
+use Symfony\Component\Serializer\Attribute\SerializedName;
 use Symfony\Component\Validator\Constraints as Assert;
 use Symfony\Component\Validator\Constraints\Length;
 
@@ -61,6 +67,7 @@ use Symfony\Component\Validator\Constraints\Length;
  */
 #[UniqueEntity(['supplierpartnr', 'supplier', 'part'])]
 #[ORM\Entity]
+#[ORM\EntityListeners([TreeCacheInvalidationListener::class])]
 #[ORM\HasLifecycleCallbacks]
 #[ORM\Table('`orderdetails`')]
 #[ORM\Index(name: 'orderdetails_supplier_part_nr', columns: ['supplierpartnr'])]
@@ -84,12 +91,14 @@ use Symfony\Component\Validator\Constraints\Length;
     normalizationContext: ['groups' => ['orderdetail:read', 'orderdetail:read:standalone',  'api:basic:read', 'pricedetail:read'], 'openapi_definition_name' => 'Standalone-Read'],
     denormalizationContext: ['groups' => ['orderdetail:write', 'api:basic:write'], 'openapi_definition_name' => 'Standalone-Write'],
 )]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(LikeFilter::class, properties: ["supplierpartnr", "supplier_product_url"])]
-#[ApiFilter(BooleanFilter::class, properties: ["obsolete"])]
-#[ApiFilter(DateFilter::class, strategy: DateFilterInterface::EXCLUDE_NULL)]
-#[ApiFilter(OrderFilter::class, properties: ['supplierpartnr', 'id', 'addedDate', 'lastModified'])]
+#[QueryParameter(key: 'properties', filter: new PropertyFilter(nameConverter: new OrderdetailPropertyNameConverter()))]
+#[QueryParameter(key: ':property', filter: EntityFilter::class, properties: ['part', 'supplier'])]
+#[QueryParameter(key: 'supplier_part_number', property: 'supplierpartnr', filter: new LikeFilter())]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['supplier_product_url'])]
+#[QueryParameter(key: ':property', filter: new ExactFilter(), properties: ['obsolete'], castToArray: false, castToNativeType: true, schema: ['type' => 'boolean'])]
+#[QueryParameter(key: ':property', filter: new DateFilter(), properties: ['available_amount_updated_at', 'lastModified', 'addedDate'], filterContext: DateFilterInterface::EXCLUDE_NULL)]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(['supplier_part_number' => 'supplierpartnr']), properties: ['supplier_part_number', 'id', 'addedDate', 'lastModified'])]
+#[DiscriminatorMapType('orderdetail', class: AbstractDBElement::class)]
 class Orderdetail extends AbstractDBElement implements TimeStampableInterface, NamedElementInterface
 {
     use TimestampTrait;
@@ -109,6 +118,8 @@ class Orderdetail extends AbstractDBElement implements TimeStampableInterface, N
      * @var string The order number of the part at the supplier
      */
     #[Groups(['extended', 'full', 'import', 'orderdetail:read', 'orderdetail:write'])]
+    #[SerializedName('supplier_part_number')]
+    #[SerializedName('supplierpartnr', groups: ['extended', 'full', 'import'])] //Keep the format of the exported files
     #[ORM\Column(type: Types::STRING)]
     #[Length(max: 255)]
     protected string $supplierpartnr = '';
@@ -141,6 +152,7 @@ class Orderdetail extends AbstractDBElement implements TimeStampableInterface, N
      * This value is written by the info provider system only: a stock is volatile and is only meaningful together
      * with the time it was retrieved at (see $available_amount_updated_at), so it can not be edited by hand.
      */
+    #[FiniteNumber]
     #[Assert\PositiveOrZero]
     #[Groups(['extended', 'full', 'orderdetail:read'])]
     #[ORM\Column(type: Types::FLOAT, nullable: true, options: ['default' => null])]
@@ -177,6 +189,8 @@ class Orderdetail extends AbstractDBElement implements TimeStampableInterface, N
      */
     #[ORM\Column(type: Types::BOOLEAN, nullable: true)]
     #[Groups(['extended', 'full', 'import', 'orderdetail:read', 'orderdetail:write'])]
+    #[SerializedName('prices_include_vat')]
+    #[SerializedName('prices_includes_vat', groups: ['extended', 'full', 'import'])] //Keep the format of the exported files
     protected ?bool $prices_includes_vat = null;
 
     public function __construct()

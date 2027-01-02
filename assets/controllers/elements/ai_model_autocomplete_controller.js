@@ -52,6 +52,7 @@ export default class extends Controller {
                 //Force reload of options by clearing the cache and options of TomSelect and triggering a search with an empty string
                 this._tomSelect.clearOptions();
                 this._tomSelect.clearCache();
+                this.platformLoaded = null; //The options were removed, so they must be loaded again
                 this._tomSelect.load('');
             });
         }
@@ -94,6 +95,7 @@ export default class extends Controller {
             settings.searchField = "label";
             settings.sortField = "label";
             settings.valueField = "label";
+            settings.labelField = "label";
             settings.load = (query, callback) => {
 
 
@@ -115,6 +117,7 @@ export default class extends Controller {
                 //Only fetch each platform once
                 if(self.platformLoaded === platform) {
                     callback();
+                    return;
                 }
 
 

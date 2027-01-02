@@ -343,7 +343,6 @@ class BuerklinProvider implements BatchInfoProviderInterface, URLHandlerInfoProv
                 minimum_discount_amount: (float) ($price['minQuantity'] ?? 1),
                 price: $valStr,
                 currency_iso_code: (string) ($price['currencyIso'] ?? $this->settings->currency ?? 'EUR'),
-                includes_tax: false
             );
         }, $prices);
 
@@ -353,6 +352,7 @@ class BuerklinProvider implements BatchInfoProviderInterface, URLHandlerInfoProv
                 order_number: $sku,
                 prices: $priceDTOs,
                 product_url: $url,
+                prices_include_vat: false,
             )
         ];
     }
@@ -520,7 +520,7 @@ class BuerklinProvider implements BatchInfoProviderInterface, URLHandlerInfoProv
     {
         $params = [];
 
-        $add = static function (string $name, $value) use (&$params, $group) {
+        $add = static function (string $name, $value) use (&$params, $group): void {
             if ($value === null) {
                 return;
             }
@@ -602,14 +602,14 @@ class BuerklinProvider implements BatchInfoProviderInterface, URLHandlerInfoProv
         $results = [];
 
         foreach ($keywords as $keyword) {
-            $keyword = strtoupper(trim((string) $keyword));
-            if ($keyword === '') {
+            if (trim((string) $keyword) === '') {
                 continue;
             }
 
+            // The results have to be indexed by the original keyword, searchByKeyword() normalizes it itself
             // Reuse existing single search -> returns PartDetailDTO[]
             /** @var PartDetailDTO[] $partDetails */
-            $partDetails = $this->searchByKeyword($keyword);
+            $partDetails = $this->searchByKeyword((string) $keyword);
 
             // Convert to SearchResultDTO[]
             $results[$keyword] = array_map(

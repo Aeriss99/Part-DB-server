@@ -29,6 +29,8 @@ use App\Entity\Parts\Supplier;
 use App\Entity\PriceInformations\Orderdetail;
 use App\Entity\PriceInformations\Pricedetail;
 use Brick\Math\BigDecimal;
+use Brick\Math\Exception\MathException;
+use Symfony\Component\Serializer\Exception\NotNormalizableValueException;
 use Symfony\Component\DependencyInjection\Attribute\AutoconfigureTag;
 use Symfony\Component\Serializer\Normalizer\DenormalizerAwareInterface;
 use Symfony\Component\Serializer\Normalizer\DenormalizerAwareTrait;
@@ -196,7 +198,13 @@ class PartNormalizer implements NormalizerInterface, DenormalizerInterface, Norm
                     $pricedetail = new Pricedetail();
                     $pricedetail->setMinDiscountQuantity(1);
                     $pricedetail->setPriceRelatedQuantity(1);
-                    $price = BigDecimal::of(str_replace(',', '.', (string) $data['price']));
+                    try {
+                        $price = BigDecimal::of(str_replace(',', '.', trim((string) $data['price'])));
+                    } catch (MathException $e) {
+                        throw NotNormalizableValueException::createForUnexpectedDataType(
+                            sprintf('The price "%s" of the part "%s" is not a valid number (thousands separators are not allowed).', $data['price'], $object->getName()),
+                            $data['price'], ['string', 'number'], 'price', true, 0, $e);
+                    }
                     $pricedetail->setPrice($price);
 
                     $orderdetail->addPricedetail($pricedetail);
@@ -217,16 +225,17 @@ class PartNormalizer implements NormalizerInterface, DenormalizerInterface, Norm
     {
         $edaInfo = $part->getEdaInfo();
 
-        if (!empty($data['eda_kicad_symbol'])) {
+        //Empty cells are ignored, but "0" is a valid value (e.g. of a jumper)
+        if (trim((string) ($data['eda_kicad_symbol'] ?? '')) !== '') {
             $edaInfo->setKicadSymbol(trim((string) $data['eda_kicad_symbol']));
         }
-        if (!empty($data['eda_kicad_footprint'])) {
+        if (trim((string) ($data['eda_kicad_footprint'] ?? '')) !== '') {
             $edaInfo->setKicadFootprint(trim((string) $data['eda_kicad_footprint']));
         }
-        if (!empty($data['eda_reference_prefix'])) {
+        if (trim((string) ($data['eda_reference_prefix'] ?? '')) !== '') {
             $edaInfo->setReferencePrefix(trim((string) $data['eda_reference_prefix']));
         }
-        if (!empty($data['eda_value'])) {
+        if (trim((string) ($data['eda_value'] ?? '')) !== '') {
             $edaInfo->setValue(trim((string) $data['eda_value']));
         }
         if (isset($data['eda_exclude_from_bom']) && $data['eda_exclude_from_bom'] !== '') {

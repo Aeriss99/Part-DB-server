@@ -1,36 +1,54 @@
 # syntax=docker/dockerfile:1
-ARG BASE_IMAGE=debian:bookworm-slim
-ARG PHP_VERSION=8.4
-ARG NODE_VERSION=22
+ARG BASE_IMAGE=debian:trixie-slim
+ARG PHP_VERSION=8.6
+ARG NODE_VERSION=24
 # Major version of the PostgreSQL client tools (pg_dump, psql) installed from the official PostgreSQL apt repo.
 # pg_dump can only dump servers up to its own version, so this should track the latest PostgreSQL release.
 ARG POSTGRES_CLIENT_VERSION=18
-# Node.js build stage for building frontend assets
-# Use native platform for build stage as it's platform-independent
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS node-builder
+# Build stage for the composer dependencies, which are used to build the frontend and are copied into the final image.
+# Use native platform for the build stages, as their results are platform-independent (emulating other platforms is slow)
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-trixie-slim AS vendor-builder
 ARG TARGETARCH
 WORKDIR /app
 
 # Install composer and minimal PHP for running Symfony commands
-COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 # Use BuildKit cache mounts for apt in builder stage
+# The PHP version of Debian is too old for Part-DB, so we have to use the sury repository here too
+ARG PHP_VERSION
 RUN --mount=type=cache,id=apt-cache-node-$TARGETARCH,target=/var/cache/apt \
     --mount=type=cache,id=apt-lists-node-$TARGETARCH,target=/var/lib/apt/lists \
     apt-get update && apt-get install -y --no-install-recommends \
-        php-cli \
-        php-xml \
-        php-mbstring \
+        ca-certificates \
+        curl \
+    && curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/php.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        php${PHP_VERSION}-cli \
+        php${PHP_VERSION}-xml \
+        php${PHP_VERSION}-mbstring \
         unzip \
-        git \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+        git
 
-# Copy composer files and install dependencies (needed for Symfony UX assets)
+# Copy composer files and install dependencies (the PHP extensions are only installed in the final image)
 COPY composer.json composer.lock symfony.lock ./
 
 # Use BuildKit cache for Composer downloads
 RUN --mount=type=cache,id=composer-cache,target=/root/.cache/composer \
     composer install --no-scripts --no-autoloader --no-dev --prefer-dist --ignore-platform-reqs
+
+# Build stage for the frontend assets, the autoloader and everything else that requires the source code
+FROM vendor-builder AS node-builder
+
+# Copy package files and install node dependencies (some of them are located in vendor/).
+# This is done before the source code is copied, so that this layer can be reused if only the source code changed
+COPY package.json yarn.lock ./
+# Use BuildKit cache for yarn/npm
+RUN --mount=type=cache,id=yarn-cache,target=/root/.cache/yarn \
+    --mount=type=cache,id=npm-cache,target=/root/.npm \
+    yarn install --frozen-lockfile --network-timeout 600000
 
 # Copy all application files needed for cache warmup and webpack build
 COPY .env* ./
@@ -42,8 +60,8 @@ COPY public ./public
 COPY assets ./assets
 COPY webpack.config.mjs ./
 
-# Generate autoloader
-RUN composer dump-autoload
+# Generate the optimized autoloader, which is also used in the final image
+RUN composer dump-autoload --classmap-authoritative --no-dev
 
 # Create required directories for cache warmup
 RUN mkdir -p var/cache var/log uploads public/media
@@ -51,18 +69,11 @@ RUN mkdir -p var/cache var/log uploads public/media
 # Dump translations, which we need for cache warmup
 RUN php bin/console cache:warmup -n --env=prod 2>&1
 
-# Copy package files and install node dependencies
-COPY package.json yarn.lock ./
-# Use BuildKit cache for yarn/npm
-RUN --mount=type=cache,id=yarn-cache,target=/root/.cache/yarn \
-    --mount=type=cache,id=npm-cache,target=/root/.npm \
-    yarn install --network-timeout 600000
+# Copy the assets of the bundles to public/bundles
+RUN php bin/console assets:install public -n --env=prod
 
 # Build the assets
 RUN yarn build
-
-# Clean up
-RUN yarn cache clean && rm -rf node_modules/
 
 # Base stage for PHP
 FROM ${BASE_IMAGE} AS base
@@ -89,7 +100,6 @@ RUN --mount=type=cache,id=apt-cache-$TARGETARCH,target=/var/cache/apt \
       apache2 \
       php${PHP_VERSION} \
       php${PHP_VERSION}-fpm \
-      php${PHP_VERSION}-opcache \
       php${PHP_VERSION}-curl \
       php${PHP_VERSION}-gd \
       php${PHP_VERSION}-mbstring \
@@ -102,6 +112,7 @@ RUN --mount=type=cache,id=apt-cache-$TARGETARCH,target=/var/cache/apt \
       php${PHP_VERSION}-sqlite3 \
       php${PHP_VERSION}-mysql \
       php${PHP_VERSION}-pgsql \
+      php${PHP_VERSION}-deepclone \
       gpg \
       sudo \
     && if apt-cache show postgresql-client-${POSTGRES_CLIENT_VERSION} > /dev/null 2>&1; then \
@@ -110,13 +121,13 @@ RUN --mount=type=cache,id=apt-cache-$TARGETARCH,target=/var/cache/apt \
          echo "postgresql-client-${POSTGRES_CLIENT_VERSION} not available for this architecture, falling back to distro postgresql-client"; \
          apt-get -y install postgresql-client; \
        fi \
-    && apt-get -y autoremove && apt-get clean autoclean && rm -rf /var/lib/apt/lists/* \
+    && apt-get -y autoremove \
     && mkdir -p /var/www/html \
     && chown -R www-data:www-data /var/www/html \
     && rm -rvf /var/www/html/*
 
 # Install composer
-COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 ENV APACHE_CONFDIR=/etc/apache2
 ENV APACHE_ENVVARS=$APACHE_CONFDIR/envvars
@@ -145,6 +156,7 @@ ARG PHP_VERSION
 COPY <<EOF /etc/php/${PHP_VERSION}/fpm/pool.d/zz-docker.conf
 [global]
 error_log = /proc/1/fd/1
+log_limit = 8096
 
 [www]
 access.log = /proc/1/fd/1
@@ -172,8 +184,9 @@ EOF
 COPY <<EOF /etc/php/${PHP_VERSION}/fpm/conf.d/symfony-recommended.ini
 opcache.memory_consumption=256
 opcache.max_accelerated_files=20000
-opcache.validate_timestamp=0
-# Configure Realpath cache for performance
+; Do not disable opcache.validate_timestamps here: PHP-FPM would keep using the old container after "cache:clear" was run
+; via the console (e.g. after parameters.yaml was changed), until the docker container is restarted
+; Configure Realpath cache for performance
 realpath_cache_size=4096K
 realpath_cache_ttl=600
 EOF
@@ -183,12 +196,14 @@ COPY <<EOF /etc/php/${PHP_VERSION}/fpm/conf.d/partdb.ini
 upload_max_filesize=256M
 post_max_size=300M
 max_input_vars=8000
+memory_limit=512M
 ;opcache.preload_user=www-data
 ;opcache.preload=/var/www/html/config/preload.php
-log_limit=8096
 EOF
 
 COPY ./.docker/symfony.conf /etc/apache2/sites-available/symfony.conf
+COPY --chmod=755 ./.docker/healthcheck.sh /usr/local/bin/partdb-healthcheck
+COPY ./.docker/mariadb-client.cnf /etc/mysql/conf.d/partdb-client.cnf
 
 # ---
 
@@ -198,7 +213,6 @@ ARG PHP_VERSION
 # Set working dir
 WORKDIR /var/www/html
 COPY --from=apache-config / /
-COPY --chown=www-data:www-data . .
 
 # Setup apache2
 RUN a2dissite 000-default.conf && \
@@ -208,14 +222,20 @@ RUN a2dissite 000-default.conf && \
     a2enconf docker-php && \
     a2enmod rewrite headers filter deflate brotli
 
-# Install composer and yarn dependencies for Part-DB
 USER www-data
-# Use BuildKit cache for Composer when running as www-data by setting COMPOSER_CACHE_DIR
-RUN --mount=type=cache,id=composer-cache,target=/tmp/.composer-cache \
-    COMPOSER_CACHE_DIR=/tmp/.composer-cache composer install -a --no-dev && \
-    composer clear-cache
 
-# Copy built frontend assets from node-builder stage
+RUN mkdir -p vendor var/cache var/log uploads public/media
+
+# Copy the composer dependencies before the source code, so that this layer only changes if the dependencies changed
+COPY --from=vendor-builder --chown=www-data:www-data /app/vendor ./vendor
+
+COPY --chown=www-data:www-data . .
+
+# Copy everything that was generated from the source code: the autoloader, the assets of the bundles and the frontend.
+# No cache is created here, as it must contain the configuration of the user, and is therefore built on the first start
+COPY --from=node-builder --chown=www-data:www-data /app/vendor/composer ./vendor/composer
+COPY --from=node-builder --chown=www-data:www-data /app/vendor/autoload.php /app/vendor/autoload_runtime.php ./vendor/
+COPY --from=node-builder --chown=www-data:www-data /app/public/bundles ./public/bundles
 COPY --from=node-builder --chown=www-data:www-data /app/public/build ./public/build
 
 # Use docker env to output logs to stdout
@@ -248,4 +268,7 @@ CMD ["/usr/local/bin/apache2-foreground"]
 STOPSIGNAL SIGWINCH
 
 EXPOSE 80
+
+HEALTHCHECK --interval=60s --timeout=15s --start-period=300s CMD partdb-healthcheck
+
 VOLUME ["/var/www/html/uploads", "/var/www/html/public/media"]

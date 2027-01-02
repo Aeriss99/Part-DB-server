@@ -19,6 +19,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Omines\DataTablesBundle\Column\AbstractColumn;
 use Omines\DataTablesBundle\DataTableFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\File\File;
@@ -424,7 +425,7 @@ final class ProjectControllerTest extends WebTestCase
 
         $this->entityManager->flush();
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(BadRequestHttpException::class);
         $this->expectExceptionMessage(
             'No columns were specified for BOM export.'
         );
@@ -747,6 +748,34 @@ final class ProjectControllerTest extends WebTestCase
         $this->entitiesToRemove = array_map(fn (object $entity): ?object => $this->entityManager->find($entity::class, $entity->getID()), $this->entitiesToRemove);
     }
 
+    public function testDoBuildAndSaveRefusesIfTheStockOfAUsedLotBecameUnknown(): void
+    {
+        [$project, $componentLot, $buildPart] = $this->createBuildableProject();
+        $buildsLot = new PartLot();
+        $buildsLot->setAmount(2);
+        $buildPart->addPartLot($buildsLot);
+        $this->entityManager->flush();
+
+        $request = new ProjectBuildRequest($project, 1);
+        $request->setAddBuildsToBuildsPart(true);
+        $request->setBuildsPartLot($buildsLot);
+
+        //Another request marks the stock as unknown in the meantime. The loaded lot does not know about it.
+        $this->entityManager->getConnection()->executeStatement('UPDATE part_lots SET instock_unknown = TRUE WHERE id = ?', [$componentLot->getID()]);
+
+        try {
+            self::getContainer()->get(ProjectBuildHelper::class)->doBuildAndSave($request);
+            $this->fail('The build should have been refused');
+        } catch (StockConflictException) {
+            //Expected
+        }
+
+        //The builds were not added without withdrawing the components
+        $this->entityManager->clear();
+        $this->assertSame(2.0, $this->entityManager->find(PartLot::class, $buildsLot->getID())->getAmount());
+        $this->entitiesToRemove = array_map(fn (object $entity): ?object => $this->entityManager->find($entity::class, $entity->getID()), $this->entitiesToRemove);
+    }
+
     private function createProject(string $name): Project
     {
         $project = new Project();
@@ -924,5 +953,26 @@ final class ProjectControllerTest extends WebTestCase
                 'regex' => false,
             ],
         ];
+    }
+
+    public function testBuildWithTwoBomEntriesUsingTheSamePart(): void
+    {
+        [$project, $componentLot] = $this->createBuildableProject();
+        $second = $this->createBOMEntry($project, 'Second usage', 'R2', 2.0, '');
+        $second->setPart($componentLot->getPart());
+        $project->addBomEntry($second);
+        $this->entityManager->flush();
+
+        $crawler = $this->client->request('GET', sprintf('/en/project/%d/build?n=2', $project->getID()));
+        self::assertResponseIsSuccessful();
+        //The shared lot is only shown once, with the amount needed for both entries: 2 x (1 + 2)
+        $field = $crawler->filter(sprintf('input[name$="[lot_%d]"], input[name*="[lot_%d]["]', $componentLot->getID(), $componentLot->getID()));
+        self::assertCount(1, $field);
+        self::assertEquals(6, $field->attr('value'));
+
+        $this->client->submit($crawler->filter('button[name$="[submit]"]')->form());
+        self::assertResponseRedirects();
+        $this->entityManager->clear();
+        self::assertEquals(4, $this->entityManager->find(PartLot::class, $componentLot->getID())->getAmount());
     }
 }

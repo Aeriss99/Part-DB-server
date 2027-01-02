@@ -35,7 +35,8 @@ A part entity has many fields, which can be used to describe it better. Most of 
   a tag can be renamed for all its parts at once, given a color it is shown with, or grouped below another tag like the
   other data structures (see below). A tag without a color of its own takes the color of the tag above it. Unlike for
   the other data structures, a tag name has to be unique across all tags, as tags are still assigned by their names:
-  in the API, the import and the export, the tags of a part are a comma-separated list of their names.
+  in the import and the export, the tags of a part are a comma-separated text of their names, and in the
+  [API]({% link api/intro.md %}#tags-of-parts) a list of their names.
   A tag which is created by entering it at a part is deleted automatically, when no part uses it anymore. Tags which are
   created otherwise (e.g. under *Tools → Edit → Tags*) are kept, even if no part uses them. This can be changed for every
   tag with the option *Delete automatically when unused* in its edit page, e.g. to keep a tag with a color or a
@@ -248,7 +249,8 @@ like access rights, the password, and other things. For security reasons, every 
 their own personal account with a secret password. This allows to track activity of the users via the log.
 
 There is a special user called `anonymous`, whose access rights are used to determine what a non-logged-in user can do.
-Normally the anonymous user should be the most restricted user.
+Normally the anonymous user should be the most restricted user. By default, it has no permissions, so a login is required
+to access anything.
 
 For simplification of access management users can be assigned to groups.
 

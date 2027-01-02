@@ -23,6 +23,9 @@ import {AlertSwal, ConfirmSwal} from "../../helpers/swal";
 import accept from "attr-accept";
 import {trans} from "../../translator";
 
+//Counts the elements created on this page, to give each of them a unique ID
+let uidCounter = 0;
+
 export default class extends Controller {
     static values = {
         deleteMessage: String,
@@ -82,8 +85,10 @@ export default class extends Controller {
      * @returns {string}
      */
     generateUID() {
-        const long = (performance.now().toString(36)+Math.random().toString(36)).replace(/\./g,"");
-        return long.slice(0, 6); // 6 characters is enough for our unique IDs here
+        //The counter ensures that IDs created at the same time (e.g. when uploading multiple files) are different,
+        //the random part that they do not collide with the IDs of elements that were already submitted before
+        const random = Math.random().toString(36).slice(2, 8).padEnd(6, "0");
+        return random + (uidCounter++).toString(36);
     }
 
 
@@ -96,7 +101,7 @@ export default class extends Controller {
 
         if(!prototype) {
             console.warn("Prototype is not set, we cannot create a new element. This is most likely due to missing permissions.");
-            AlertSwal.fire({"text": "You do not have the permissions to create a new element. (No protoype element is set)"});
+            AlertSwal.fire({"text": trans("collection_type.no_create_permission")});
             return;
         }
 
@@ -110,6 +115,9 @@ export default class extends Controller {
 
         let ret;
 
+        const container = targetTable.tBodies[0] ?? targetTable;
+        const previousCount = container.children.length;
+
         //Insert new html after the last child element
         //If the table has a tbody, insert it there
         //Afterwards return the newly created row
@@ -122,7 +130,11 @@ export default class extends Controller {
         }
 
         //Trigger an event to notify other components that a new element has been created, so they can for example initialize select2 on it
-        targetTable.dispatchEvent(new CustomEvent("collection:elementAdded", {bubbles: true}));
+        targetTable.dispatchEvent(new CustomEvent("collection:elementAdded", {
+            bubbles: true,
+            //An element can consist of multiple rows
+            detail: {rows: Array.from(container.children).slice(previousCount)},
+        }));
 
         this.focusNumberInput(ret);
 
@@ -290,16 +302,21 @@ export default class extends Controller {
             const target = event.target;
             //Remove the row element from the table
             const current_row = target.closest("tr");
+            const rows = [current_row];
             for(let i = this.rowsToDeleteValue; i > 1; i--) {
                 let nextSibling = current_row.nextElementSibling;
                 //Ensure that nextSibling is really a tr
                 if (nextSibling && nextSibling.tagName === "TR") {
+                    rows.push(nextSibling);
                     nextSibling.remove();
                 }
             }
 
             //Finally delete the current row
             current_row.remove();
+
+            //Notify other components (e.g. the warning about unsaved changes), as no input has changed
+            this.targetTarget.dispatchEvent(new CustomEvent("collection:elementRemoved", {bubbles: true, detail: {rows}}));
         }
 
         if(this.deleteMessageValue) {

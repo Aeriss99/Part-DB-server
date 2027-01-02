@@ -24,11 +24,12 @@ namespace App\Entity\Parts;
 
 use ApiPlatform\Doctrine\Common\Filter\DateFilterInterface;
 use ApiPlatform\Doctrine\Orm\Filter\DateFilter;
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Metadata\ApiFilter;
 use ApiPlatform\Metadata\ApiProperty;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
+use ApiPlatform\Metadata\QueryParameter;
+use App\ApiPlatform\Filter\MultiSortFilter;
+use App\Entity\Base\AbstractDBElement;
 use App\State\StructuralElementRemoveProcessor;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
@@ -69,6 +70,7 @@ use App\Form\AdminPages\CategoryAdminForm;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 use SortDirection;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 
@@ -134,7 +136,7 @@ use Symfony\Component\Validator\Constraints as Assert;
         'update_category' => new McpTool(
             title: 'Update an existing category',
             description: 'Update an existing category by its database ID. Only the fields you actually provide are changed; any field you omit is left completely untouched.',
-            annotations: ['readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => false, 'openWorldHint' => false],
+            annotations: ['readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => false, 'openWorldHint' => false],
             normalizationContext: ['groups' => ['category:read', 'api:basic:read']],
             security: 'is_granted("@categories.edit")',
             input: UpdateStructuralElementInput::class,
@@ -154,10 +156,11 @@ use Symfony\Component\Validator\Constraints as Assert;
         ),
     ],
 )]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(LikeFilter::class, properties: ["name", "comment"])]
-#[ApiFilter(DateFilter::class, strategy: DateFilterInterface::EXCLUDE_NULL)]
-#[ApiFilter(OrderFilter::class, properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[QueryParameter(key: 'properties', filter: new PropertyFilter())]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['name', 'comment'])]
+#[QueryParameter(key: ':property', filter: new DateFilter(), properties: ['addedDate', 'lastModified'], filterContext: DateFilterInterface::EXCLUDE_NULL)]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[DiscriminatorMapType('category', class: AbstractDBElement::class)]
 class Category extends AbstractPartsContainingDBElement
 {
     #[ORM\OneToMany(targetEntity: self::class, mappedBy: 'parent')]
@@ -259,7 +262,7 @@ class Category extends AbstractPartsContainingDBElement
     protected Collection $parameters;
 
     #[ORM\OneToMany(targetEntity: CategoryAlternativeName::class, mappedBy: 'element', cascade: ['persist', 'remove'], orphanRemoval: true)]
-    #[ORM\OrderBy(['sort_index' => 'ASC', 'name' => 'ASC'])]
+    #[ORM\OrderBy(['sort_index' => SortDirection::Ascending, 'name' => SortDirection::Ascending])]
     protected Collection $alternative_names;
 
     #[Groups(['category:read'])]

@@ -22,9 +22,11 @@ declare(strict_types=1);
 
 namespace App\Entity\Parts\PartTraits;
 
+use App\Validator\Constraints\FiniteNumber;
 use Doctrine\DBAL\Types\Types;
 use App\Entity\Parts\MeasurementUnit;
 use App\Entity\Parts\PartLot;
+use App\Helpers\AmountHelper;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 use SortDirection;
@@ -50,6 +52,7 @@ trait InstockTrait
      * @var float The minimum amount of the part that has to be instock, otherwise more is ordered.
      *            Given in the partUnit.
      */
+    #[FiniteNumber]
     #[Assert\PositiveOrZero]
     #[Groups(['extended', 'full', 'import', 'part:read', 'part:write'])]
     #[ORM\Column(type: Types::FLOAT)]
@@ -130,11 +133,7 @@ trait InstockTrait
      */
     public function getMinAmount(): float
     {
-        if ($this->useFloatAmount()) {
-            return $this->minamount;
-        }
-
-        return round($this->minamount);
+        return AmountHelper::roundForPart($this->minamount, $this);
     }
 
     /**
@@ -198,11 +197,7 @@ trait InstockTrait
             $sum += $lot->getAmount();
         }
 
-        if ($this->useFloatAmount()) {
-            return $sum;
-        }
-
-        return round($sum);
+        return AmountHelper::roundForPart($sum, $this);
     }
 
     /**
@@ -221,11 +216,7 @@ trait InstockTrait
             $sum += $lot->getReservedAmount();
         }
 
-        if ($this->useFloatAmount()) {
-            return round($sum, PartLot::AMOUNT_PRECISION);
-        }
-
-        return round($sum);
+        return AmountHelper::roundForPart($sum, $this);
     }
 
     /**
@@ -260,11 +251,7 @@ trait InstockTrait
             $sum += $lot->getWithdrawableAmount();
         }
 
-        if ($this->useFloatAmount()) {
-            return round($sum, PartLot::AMOUNT_PRECISION);
-        }
-
-        return round($sum);
+        return AmountHelper::roundForPart($sum, $this);
     }
 
     /**
@@ -294,11 +281,7 @@ trait InstockTrait
             }
         }
 
-        if ($this->useFloatAmount()) {
-            return $sum;
-        }
-
-        return round($sum);
+        return AmountHelper::roundForPart($sum, $this);
     }
 
     /**
@@ -311,7 +294,7 @@ trait InstockTrait
      */
     public function setMinAmount(float $new_minamount): self
     {
-        $this->minamount = $new_minamount;
+        $this->minamount = AmountHelper::round($new_minamount);
 
         return $this;
     }

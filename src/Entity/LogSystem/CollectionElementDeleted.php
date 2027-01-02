@@ -52,7 +52,7 @@ class CollectionElementDeleted extends AbstractLogEntry implements LogWithEventU
 {
     use LogWithEventUndoTrait;
 
-    protected string $typeString = 'collection_element_deleted';
+    public const string TYPE = 'collection_element_deleted';
 
     public function __construct(AbstractDBElement $changed_element, string $collection_name, AbstractDBElement $deletedElement)
     {
@@ -96,8 +96,13 @@ class CollectionElementDeleted extends AbstractLogEntry implements LogWithEventU
     {
         return $entityConfigRegistry->resolveConcreteClass(
             $this->getTargetClass() ?? throw new \RuntimeException('The log entry has no target element!'),
-            LogTargetType::from($this->extra['c'])->toClass()
+            $this->getDeletedElementType()->toClass()
         );
+    }
+
+    public function getDeletedElementType(): LogTargetType
+    {
+        return LogTargetType::from($this->extra['c']);
     }
 
     /**

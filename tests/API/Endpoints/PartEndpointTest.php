@@ -23,6 +23,11 @@ declare(strict_types=1);
 
 namespace App\Tests\API\Endpoints;
 
+use ApiPlatform\Metadata\Resource\Factory\ResourceMetadataCollectionFactoryInterface;
+use ApiPlatform\State\Pagination\Pagination;
+use App\Entity\Parts\Part;
+use PHPUnit\Framework\Attributes\DataProvider;
+
 final class PartEndpointTest extends CrudEndpointTestCase
 {
 
@@ -70,19 +75,61 @@ final class PartEndpointTest extends CrudEndpointTestCase
         $this->_testDeleteItem(1);
     }
 
-    public function testTagsAreReadAndWrittenAsText(): void
+    public function testTagsAreReadAndWrittenAsListOfNames(): void
     {
-        //Tags are still transferred as a comma separated list of their names, duplicates are merged
+        //Tags are transferred as list of their names, duplicates are merged
         $this->_testPatchItem(1, [
-            'tags' => 'SMD, smd, Resistor',
+            'tags' => ['SMD', 'smd', ' Resistor ', ''],
         ]);
-        self::assertJsonContains(['tags' => 'Resistor,SMD']);
+        self::assertJsonContains(['tags' => ['Resistor', 'SMD']]);
 
         //A tag which already exists (here from the fixtures) is reused, regardless of its case
         $this->_testPatchItem(1, [
-            'tags' => 'TEST, SMD',
+            'tags' => ['TEST', 'SMD'],
         ]);
-        self::assertJsonContains(['tags' => 'SMD,test']);
+        self::assertJsonContains(['tags' => ['SMD', 'test']]);
+
+        //Other changes keep the tags, and an empty list removes them
+        $response = $this->_testPatchItem(1, ['comment' => 'Changed']);
+        self::assertSame(['SMD', 'test'], $response->toArray()['tags']);
+        $response = $this->_testPatchItem(1, ['tags' => []]);
+        self::assertSame([], $response->toArray()['tags']);
+    }
+
+    public function testTagsCanBeSetOnCreation(): void
+    {
+        $response = $this->_testPostItem(['name' => 'Tagged', 'category' => '/api/categories/1', 'tags' => ['SMD', 'test']]);
+        self::assertSame(['SMD', 'test'], $response->toArray()['tags']);
+    }
+
+    #[DataProvider('invalidTagsProvider')]
+    public function testInvalidTagsAreRejected(mixed $tags): void
+    {
+        $client = self::createAuthenticatedClient();
+        $client->request('PATCH', $this->getItemPath(2), [
+            'json' => ['tags' => $tags],
+            'headers' => ['Content-Type' => 'application/merge-patch+json'],
+        ]);
+        $status = $client->getResponse()?->getStatusCode();
+        self::assertContains($status, [400, 422]);
+
+        $client->request('GET', $this->getItemPath(2));
+        self::assertJsonContains(['tags' => ['Part2', 'test']]);
+    }
+
+    public static function invalidTagsProvider(): \Iterator
+    {
+        yield 'format of Part-DB 2.x' => ['SMD,Resistor'];
+        yield 'name with comma' => [['SMD,Resistor']];
+        yield 'no text' => [[1]];
+    }
+
+    public function testTagsCanBeSelectedAsProperty(): void
+    {
+        $response = self::createAuthenticatedClient()->request('GET', $this->getItemPath(2).'?properties[]=tags');
+        self::assertResponseIsSuccessful();
+        self::assertSame(['Part2', 'test'], $response->toArray()['tags']);
+        self::assertArrayNotHasKey('name', $response->toArray());
     }
 
     public function testFilterByTag(): void
@@ -94,6 +141,69 @@ final class PartEndpointTest extends CrudEndpointTestCase
             'hydra:totalItems' => 1,
             'hydra:member' => [['name' => 'Part 2']],
         ]);
+    }
+
+    public function testTagsOfACollectionAreLoadedWithOneQuery(): void
+    {
+        $this->_testPatchItem(1, ['tags' => ['common', 'tag1']]);
+        $this->_testPatchItem(2, ['tags' => ['common', 'tag2']]);
+
+        $response = self::createAuthenticatedClient()->request('GET', $this->getBasePath());
+        self::assertResponseIsSuccessful();
+
+        $tags = array_column($response->toArray()['hydra:member'], 'tags', 'id');
+        self::assertCount(3, $tags);
+        self::assertSame(['common', 'tag1'], $tags[1]);
+        self::assertSame(['common', 'tag2'], $tags[2]);
+
+        $queries = array_column(self::getContainer()->get('doctrine.debug_data_holder')->getData()['default'], 'sql');
+        self::assertCount(1, array_filter($queries, static fn(string $sql): bool => str_contains($sql, 'parts_tags')));
+    }
+
+    public function testItemsPerPageIsLimited(): void
+    {
+        $response = self::createAuthenticatedClient()->request('GET', $this->getBasePath().'?itemsPerPage=2');
+        self::assertResponseIsSuccessful();
+        self::assertJsonContains(['hydra:totalItems' => 3]);
+        self::assertCount(2, $response->toArray()['hydra:member']);
+
+        //The responses do not contain the used page size, so check the limit for the operation directly
+        $operation = self::getContainer()->get(ResourceMetadataCollectionFactoryInterface::class)->create(Part::class)
+            ->getOperation(forceCollection: true);
+        $pagination = self::getContainer()->get('api_platform.pagination');
+        self::assertInstanceOf(Pagination::class, $pagination);
+        self::assertSame(500, $pagination->getLimit($operation, ['filters' => ['itemsPerPage' => 500]]));
+        self::assertSame(500, $pagination->getLimit($operation, ['filters' => ['itemsPerPage' => 1000000]]));
+    }
+
+    #[DataProvider('arrayFilterProvider')]
+    public function testEntityFiltersRejectArrays(string $query): void
+    {
+        self::createAuthenticatedClient()->request('GET', $this->getBasePath().'?'.$query);
+        self::assertResponseStatusCodeSame(400);
+    }
+
+    public static function arrayFilterProvider(): \Iterator
+    {
+        yield 'category' => ['category[]=1'];
+        yield 'storage location' => ['storage_location[]=1'];
+    }
+
+    #[DataProvider('unknownElementFilterProvider')]
+    public function testEntityFiltersIgnoreUnknownElements(string $query, int $expected): void
+    {
+        self::createAuthenticatedClient()->request('GET', $this->getBasePath().'?'.$query);
+        self::assertResponseIsSuccessful();
+        self::assertJsonContains(['hydra:totalItems' => $expected]);
+    }
+
+    public static function unknownElementFilterProvider(): \Iterator
+    {
+        yield 'only the element' => ['category=99999', 0];
+        yield 'with direct children' => ['category=99999%2B', 0];
+        yield 'with all children' => ['category=99999%2B%2B', 0];
+        yield 'storage location with direct children' => ['storage_location=99999%2B', 0];
+        yield 'together with an existing element' => ['category=99999%2B,1%2B%2B', 3];
     }
 
     public function testMasterPictureAttachmentPatchWithIRI(): void

@@ -120,6 +120,18 @@ final class DTOJsonSchemaConverterTest extends TestCase
         self::assertLessThanOrEqual(16, count($unions), 'Union typed properties: '.implode(', ', $unions));
     }
 
+    public function testPricesIncludeVATUnlessStatedOtherwise(): void
+    {
+        $prices = [['minimum_quantity' => 1, 'price' => 1.5, 'currency' => 'EUR']];
+        $dto = (new DTOJsonSchemaConverter())->jsonToDTO(['name' => 'BC547', 'description' => '', 'vendor_infos' => [
+            ['distributor_name' => 'A', 'prices_include_vat' => null, 'prices' => $prices],
+            ['distributor_name' => 'B', 'prices_include_vat' => false, 'prices' => $prices],
+            ['distributor_name' => 'C', 'prices_include_vat' => null, 'prices' => []],
+        ]], 'test', 'id', 'https://example.com/part');
+
+        self::assertSame([true, false, null], array_column($dto->vendor_infos ?? [], 'prices_include_vat'));
+    }
+
     public function testEmptyTextsBecomeNull(): void
     {
         $dto = (new DTOJsonSchemaConverter())->jsonToDTO([
@@ -208,5 +220,16 @@ final class DTOJsonSchemaConverterTest extends TestCase
 
         $dto = $converter->jsonToDTO(['name' => 'BC547', 'description' => '', 'manufacturing_status' => 'nrfnd'], 'test', 'id');
         self::assertSame(ManufacturingStatus::NRFND, $dto->manufacturing_status);
+    }
+
+    public function testEmptyVendorTextsAndCurrencySymbols(): void
+    {
+        $dto = (new DTOJsonSchemaConverter())->jsonToDTO(['name' => 'Test', 'description' => '', 'vendor_infos' => [[
+            'distributor_name' => '',
+            'prices' => array_map(static fn (string $currency): array => ['minimum_quantity' => 1, 'price' => 1.5, 'currency' => $currency], ['', '€', 'usd']),
+        ]]], 'ai', 'id', 'https://shop.example/', 'Fallback');
+
+        $this->assertSame('Fallback', $dto->vendor_infos[0]->distributor_name);
+        $this->assertSame([null, 'EUR', 'USD'], array_map(static fn ($price) => $price->currency_iso_code, $dto->vendor_infos[0]->prices));
     }
 }

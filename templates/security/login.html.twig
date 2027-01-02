@@ -1,10 +1,10 @@
 {% extends "main_card.html.twig" %}
 
-{% block title %}{% trans %}login.title{% endtrans %}{% endblock %}
+{% block title %}{{ (re_authentication ? 'login.confirm_identity.title' : 'login.title')|trans }}{% endblock %}
 
 {% block card_title %}<h5>
     <i class="fa fa-sign-in-alt fa-fw" aria-hidden="true"></i>
-    {% trans %}login.card_title{% endtrans %}
+    {{ (re_authentication ? 'login.confirm_identity.title' : 'login.card_title')|trans }}
     </h5>
 {% endblock %}
 
@@ -21,9 +21,16 @@
 
 {% block card_content %}
 
-    {% if saml_enabled %}
+    {% if re_authentication %}
+        <p class="{{ offset_label }} {{ col_input }}" id="confirm-identity-hint">{% trans %}login.confirm_identity.hint{% endtrans %}</p>
+    {% endif %}
+
+    {# SSO users are sent to their identity provider directly to confirm their identity #}
+    {% if saml_enabled and oidc_enabled %}
+        <div class="alert alert-warning" role="alert" id="sso-conflict">{% trans %}login.sso_conflict{% endtrans %}</div>
+    {% elseif (saml_enabled or oidc_enabled) and not re_authentication %}
         <div class="{{ offset_label }} {{ col_input }}">
-            <a class="btn btn-secondary" href="{{ path('saml_login') }}" data-turbo="false"><i class="fa-solid fa-house-user"></i> {% trans %}login.sso_saml_login{% endtrans %}</a>
+            <a class="btn btn-secondary" href="{{ path(oidc_enabled ? 'oidc_login_start' : 'saml_login') }}" data-turbo="false"><i class="fa-solid fa-house-user"></i> {% trans %}login.sso_saml_login{% endtrans %}</a>
 
             <p class="text-muted">{% trans %}login.local_login_hint{% endtrans %}</p>
         </div>
@@ -37,6 +44,20 @@
     {{ form_row(form.submit) }}
 
     {{ form_end(form) }}
+
+    {% if settings_instance('security').allowPasswordlessLogin %}
+    <form method="post" action="{{ path('webauthn_login') }}" class="mb-3" data-turbo="false"
+          data-webauthn-tfa-action="assert" data-webauthn-tfa-options-url="{{ path('webauthn_login_options') }}">
+        <input type="hidden" name="_auth_code">
+        {% if target_path is not null %}
+            <input type="hidden" name="_target_path" value="{{ target_path }}">
+            <input type="hidden" name="_failure_path" value="{{ path('login', {_target_path: target_path}) }}">
+        {% endif %}
+        <div class="{{ offset_label }} {{ col_input }}">
+            <button type="submit" class="btn btn-secondary" id="webauthn-login-btn"><i class="fa-solid fa-key fa-fw"></i> {% trans %}webauthn_login.btn{% endtrans %}</button>
+        </div>
+    </form>
+    {% endif %}
 
     {% if allow_email_pw_reset %}
         <a class="{{ offset_label }}" href="{{ path('pw_reset_request') }}">{% trans %}pw_reset.password_forget{% endtrans %}</a>

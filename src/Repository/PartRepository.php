@@ -52,6 +52,12 @@ use Doctrine\ORM\EntityManagerInterface;
 #[Autoconfigure(tags: ['doctrine.repository_service'])]
 class PartRepository extends NamedDBElementRepository
 {
+    /** The associations, that are read for each part when a list of complete parts is serialized, e.g. by the MCP tools */
+    public const SERIALIZED_ASSOCIATIONS = [
+        'category', 'footprint', 'manufacturer', 'partLots', 'tagEntities', 'parameters', 'attachments', 'orderdetails',
+        'associated_parts_as_owner', 'associated_parts_as_other',
+    ];
+
     private TranslatorInterface $translator;
     private IpnSuggestSettings $ipnSuggestSettings;
 
@@ -65,6 +71,31 @@ class PartRepository extends NamedDBElementRepository
 
         $this->translator = $translator;
         $this->ipnSuggestSettings = $ipnSuggestSettings;
+    }
+
+    /**
+     * Loads the given associations of all given parts with one query per association, instead of (at least) one query
+     * per part when they are accessed.
+     *
+     * @param Part[] $parts
+     * @param list<string> $associations The names of the properties of the part
+     */
+    public function preloadAssociations(array $parts, array $associations): void
+    {
+        //The number of parameters of a query is limited
+        foreach (array_chunk($parts, 1000) as $chunk) {
+            //Joining multiple collections in one query would multiply the number of rows, so use a query for each one
+            foreach ($associations as $association) {
+                //The parts are already managed, so this only initializes their association
+                $this->createQueryBuilder('part')
+                    ->select('PARTIAL part.{id}', 'associated')
+                    ->leftJoin('part.'.$association, 'associated')
+                    ->where('part IN (:parts)')
+                    ->setParameter('parts', $chunk)
+                    ->getQuery()
+                    ->getResult();
+            }
+        }
     }
 
     /**
@@ -122,7 +153,8 @@ class PartRepository extends NamedDBElementRepository
             ->orWhere('ILIKE(_category.name, :query) = TRUE')
             ->orWhere('ILIKE(_footprint.name, :query) = TRUE')
             ->groupBy('part.id')
-            ->setParameter('query', '%'.$query.'%');
+            //The query is no pattern, so the wildcards must be searched literally
+            ->setParameter('query', '%'.addcslashes($query, '%_\\').'%');
 
         return $this->getSortedAutocompleteResults($qb, $sort, $direction, $max_limits);
     }
@@ -191,12 +223,12 @@ class PartRepository extends NamedDBElementRepository
             //The databases disagree on where NULL values are sorted, so explicitly put them last in both directions
             if ($value !== null) {
                 $qb->addSelect('CASE WHEN ' . $value . ' IS NULL THEN 1 ELSE 0 END AS HIDDEN sort_is_null')
-                    ->addOrderBy('sort_is_null', 'ASC');
+                    ->addOrderBy('sort_is_null', \SortDirection::Ascending);
             }
 
-            $qb->addOrderBy($order, $direction === \SortDirection::Descending ? 'DESC' : 'ASC')
-                ->addOrderBy('NATSORT(part.name)', 'ASC')
-                ->addOrderBy('part.id', 'ASC')
+            $qb->addOrderBy($order, $direction)
+                ->addOrderBy('NATSORT(part.name)', \SortDirection::Ascending)
+                ->addOrderBy('part.id', \SortDirection::Ascending)
                 ->setMaxResults($max_limits);
 
             $ids = array_column($qb->getQuery()->getArrayResult(), 'id');
@@ -301,8 +333,8 @@ class PartRepository extends NamedDBElementRepository
     private function getIdsSortedByTopCategory(QueryBuilder $qb, \SortDirection $direction, int $max_limits): array
     {
         $rows = $qb->addSelect('IDENTITY(part.category) AS category_id')
-            ->addOrderBy('NATSORT(part.name)', 'ASC')
-            ->addOrderBy('part.id', 'ASC')
+            ->addOrderBy('NATSORT(part.name)', \SortDirection::Ascending)
+            ->addOrderBy('part.id', \SortDirection::Ascending)
             ->getQuery()
             ->getArrayResult();
 
@@ -364,9 +396,7 @@ class PartRepository extends NamedDBElementRepository
             ];
         }
 
-        if (strlen($description) > 150) {
-            $description = substr($description, 0, 150);
-        }
+        $description = mb_substr($description, 0, 150);
 
         if ($description !== '' && $this->ipnSuggestSettings->useDuplicateDescription) {
             // Check if the description is already used in another part,
@@ -458,25 +488,27 @@ class PartRepository extends NamedDBElementRepository
             return null;
         }
 
-        $qb = $this->createQueryBuilder('part');
+        //The oldest part with this description determines the format of the IPN
+        $parts = $this->createQueryBuilder('part')
+            ->select('part')
+            ->where("part.description LIKE :descriptionPattern ESCAPE '!'")
+            ->andWhere("part.ipn IS NOT NULL AND part.ipn != ''")
+            ->setParameter('descriptionPattern', self::escapeLikePattern($description).'%')
+            ->orderBy('part.id', \SortDirection::Ascending)
+            ->setMaxResults(1)
+            ->getQuery()->getResult();
 
-        $qb->select('part')
-            ->where('part.description LIKE :descriptionPattern')
-            ->setParameter('descriptionPattern', $description.'%')
-            ->orderBy('part.id', 'ASC');
+        $ipn = isset($parts[0]) ? (string) $parts[0]->getIpn() : '';
 
-        $partsBySameDescription = $qb->getQuery()->getResult();
-        $givenIpnsWithSameDescription = [];
+        return $ipn !== '' ? $this->getNextIpnSuggestion($ipn) : null;
+    }
 
-        foreach ($partsBySameDescription as $part) {
-            if ($part->getIpn() === null || $part->getIpn() === '') {
-                continue;
-            }
-
-            $givenIpnsWithSameDescription[] = $part->getIpn();
-        }
-
-        return $this->getNextIpnSuggestion($givenIpnsWithSameDescription);
+    /**
+     * Escapes the wildcards of a LIKE pattern, for conditions with ESCAPE '!'.
+     */
+    private static function escapeLikePattern(string $value): string
+    {
+        return strtr($value, ['!' => '!!', '%' => '!%', '_' => '!_']);
     }
 
     private function generateNextPossibleGlobalIncrement(): string
@@ -487,7 +519,7 @@ class PartRepository extends NamedDBElementRepository
         $qb->select('part.ipn')
             ->where('REGEXP(part.ipn, :ipnPattern) = TRUE')
             ->setParameter('ipnPattern', '^' . preg_quote($this->ipnSuggestSettings->globalPrefix, '/') . '\d+$')
-            ->orderBy('NATSORT(part.ipn)', 'DESC')
+            ->orderBy('NATSORT(part.ipn)', \SortDirection::Descending)
             ->setMaxResults(1)
         ;
 
@@ -526,45 +558,40 @@ class PartRepository extends NamedDBElementRepository
     {
         $qb = $this->createQueryBuilder('part');
 
-        $expectedLength = strlen($currentPath) + strlen($this->ipnSuggestSettings->categorySeparator) + $suggestPartDigits; // Path + '-' + $suggestPartDigits digits
+        $prefix = $currentPath . $this->ipnSuggestSettings->numberSeparator;
 
-        // Fetch all parts in the given category, sorted by their ID in ascending order
-        $qb->select('part')
-            ->where('part.ipn LIKE :ipnPattern')
-            ->andWhere('LENGTH(part.ipn) = :expectedLength')
-            ->setParameter('ipnPattern', $currentPath . '%')
-            ->setParameter('expectedLength', $expectedLength)
-            ->orderBy('part.id', 'ASC');
-
-        $parts = $qb->getQuery()->getResult();
+        //The wildcards in the prefix must be escaped. The exact format is checked below, as this is easier to do in PHP
+        $qb->select('part.id', 'part.ipn')
+            ->where("part.ipn LIKE :ipnPattern ESCAPE '!'")
+            ->setParameter('ipnPattern', self::escapeLikePattern($prefix).'%')
+            ->orderBy('part.id', \SortDirection::Ascending);
 
         // Collect all used increments in the category
         $usedIncrements = [];
-        foreach ($parts as $part) {
-            if ($part->getIpn() === null || $part->getIpn() === '') {
+        foreach ($qb->getQuery()->getArrayResult() as ['id' => $id, 'ipn' => $ipn]) {
+            //Depending on the database, the LIKE (and the unique constraint of the IPN) is case-insensitive
+            if (mb_strtolower(mb_substr($ipn, 0, mb_strlen($prefix))) !== mb_strtolower($prefix)) {
                 continue;
             }
 
-            if ($part->getId() === $currentPart->getId() && $currentPart->getID() !== null) {
-                // Extract and return the current part's increment directly
-                $incrementPart = substr($part->getIpn(), -$suggestPartDigits);
-                if (is_numeric($incrementPart)) {
-                    return str_pad((string) $incrementPart, $suggestPartDigits, '0', STR_PAD_LEFT);
-                }
+            //Longer numbers are only used, when all numbers with the wanted number of digits are already taken
+            $incrementPart = mb_substr($ipn, mb_strlen($prefix));
+            if (preg_match('/^(\d{'.$suggestPartDigits.'}|[1-9]\d{'.$suggestPartDigits.',})$/D', $incrementPart) !== 1) {
+                continue;
             }
 
-            // Extract last $autocompletePartDigits digits for possible available part increment
-            $incrementPart = substr($part->getIpn(), -$suggestPartDigits);
-            if (is_numeric($incrementPart)) {
-                $usedIncrements[] = (int) $incrementPart;
+            if ($id === $currentPart->getID()) {
+                // Return the current part's increment directly
+                return $incrementPart;
             }
 
+            $usedIncrements[(int) $incrementPart] = true;
         }
 
         // Generate the next free $autocompletePartDigits-digit increment
         $nextIncrement = 1; // Start at the beginning
 
-        while (in_array($nextIncrement, $usedIncrements, true)) {
+        while (isset($usedIncrements[$nextIncrement])) {
             $nextIncrement++;
         }
 
@@ -572,44 +599,43 @@ class PartRepository extends NamedDBElementRepository
     }
 
     /**
-     * Generates the next IPN suggestion based on the maximum numeric suffix found in the given IPNs.
+     * Generates the next free IPN with the same format as the given one: The number at the end (e.g. "_2") is replaced by the
+     * next one, which is higher than the numbers of all existing parts with the same base IPN.
      *
-     * The new IPN is constructed using the base format of the first provided IPN,
-     * incremented by the next free numeric suffix. If no base IPNs are found,
-     * returns null.
+     * @param string $ipn The IPN of an existing part
      *
-     * @param array $givenIpns List of IPNs to analyze.
-     *
-     * @return string|null The next suggested IPN, or null if no base IPNs can be derived.
+     * @return string|null The next suggested IPN, or null if the IPN has no base.
      */
-    private function getNextIpnSuggestion(array $givenIpns): ?string {
-        $maxSuffix = 0;
-
-        foreach ($givenIpns as $ipn) {
-            // Check whether the IPN contains a suffix "_ <number>"
-            if (preg_match('/_(\d+)$/', $ipn, $matches)) {
-                $suffix = (int)$matches[1];
-                if ($suffix > $maxSuffix) {
-                    $maxSuffix = $suffix; // Höchste Nummer speichern
-                }
-            }
-        }
-
-        // Find the basic format (the IPN without suffix) from the first IPN
-        $baseIpn = $givenIpns[0] ?? '';
-        $baseIpn = preg_replace('/_\d+$/', '', $baseIpn); // Remove existing "_ <number>"
-
+    private function getNextIpnSuggestion(string $ipn): ?string
+    {
+        // The basic format is the IPN without suffix
+        $baseIpn = preg_replace('/_\d+$/D', '', $ipn);
         if ($baseIpn === '') {
             return null;
         }
 
-        // Generate next free possible IPN
-        return $baseIpn . '_' . ($maxSuffix + 1);
+        $prefix = $baseIpn.'_';
+        $usedIpns = $this->createQueryBuilder('part')
+            ->select('part.ipn')
+            ->where("part.ipn LIKE :ipnPattern ESCAPE '!'")
+            ->setParameter('ipnPattern', self::escapeLikePattern($prefix).'%')
+            ->getQuery()->getArrayResult();
+
+        $maxSuffix = 0;
+        foreach ([$ipn, ...array_column($usedIpns, 'ipn')] as $usedIpn) {
+            //Depending on the database, the LIKE (and the unique constraint of the IPN) is case-insensitive
+            if (mb_strtolower(mb_substr($usedIpn, 0, mb_strlen($prefix))) === mb_strtolower($prefix)
+                && preg_match('/^\d+$/D', mb_substr($usedIpn, mb_strlen($prefix))) === 1) {
+                $maxSuffix = max($maxSuffix, (int) mb_substr($usedIpn, mb_strlen($prefix)));
+            }
+        }
+
+        return $prefix.($maxSuffix + 1);
     }
 
     /**
      * Finds a part based on the provided info provider key and ID, with an option for case sensitivity.
-     * If no part is found with the given provider key and ID, null is returned.
+     * If no part is found with the given provider key and ID, null is returned. If there are multiple ones, the oldest is returned.
      * @param  string  $providerID
      * @param  string|null  $providerKey If null, the provider key will not be included in the search criteria, and only the provider ID will be used for matching.
      * @param  bool  $caseInsensitive  If true, the provider ID comparison will be case-insensitive. Default is true.
@@ -634,14 +660,14 @@ class PartRepository extends NamedDBElementRepository
 
         $qb->setParameter('providerID', $providerID);
 
-        return $qb->getQuery()->getOneOrNullResult();
+        return $this->getFirstPart($qb);
     }
 
     /**
      * Finds a part based on the provided MPN (Manufacturer Part Number), with an option for case sensitivity.
-     * If no part is found with the given MPN, null is returned.
+     * If no part is found with the given MPN, null is returned. If there are multiple ones, the oldest is returned.
      * @param  string  $mpn
-     * @param  string|null  $manufacturerName If provided, the search will also include a match for the manufacturer's name. If null, the manufacturer name will not be included in the search criteria.
+     * @param  string|null  $manufacturerName If provided, the search will also include a match for the manufacturer's name or one of its alternative names. If null, the manufacturer name will not be included in the search criteria.
      * @param  bool  $caseInsensitive If true, the MPN comparison will be case-insensitive. Default is true (case-insensitive).
      * @return Part|null
      */
@@ -658,23 +684,24 @@ class PartRepository extends NamedDBElementRepository
 
         if ($manufacturerName !== null) {
             $qb->leftJoin('part.manufacturer', 'manufacturer');
+            $qb->leftJoin('manufacturer.alternative_names', 'alternative_name');
 
             if ($caseInsensitive) {
-                $qb->andWhere("LOWER(manufacturer.name) = LOWER(:manufacturerName)");
+                $qb->andWhere("LOWER(manufacturer.name) = LOWER(:manufacturerName) OR LOWER(alternative_name.name) = LOWER(:manufacturerName)");
             } else {
-                $qb->andWhere("manufacturer.name = :manufacturerName");
+                $qb->andWhere("manufacturer.name = :manufacturerName OR alternative_name.name = :manufacturerName");
             }
             $qb->setParameter('manufacturerName', $manufacturerName);
         }
 
         $qb->setParameter('mpn', $mpn);
 
-        return $qb->getQuery()->getOneOrNullResult();
+        return $this->getFirstPart($qb);
     }
 
     /**
      * Finds a part based on the provided SPN (Supplier Part Number), with an option for case sensitivity.
-     * If no part is found with the given SPN, null is returned.
+     * If no part is found with the given SPN, null is returned. If there are multiple ones, the oldest is returned.
      * @param  string  $spn
      * @param  bool  $caseInsensitive
      * @return Part|null
@@ -693,6 +720,18 @@ class PartRepository extends NamedDBElementRepository
         }
 
         $qb->setParameter('spn', $spn);
+
+        return $this->getFirstPart($qb);
+    }
+
+    /**
+     * Returns the oldest part found by the query. There can be multiple ones, e.g. if the same part of different
+     * manufacturers or suppliers was added.
+     */
+    private function getFirstPart(QueryBuilder $qb): ?Part
+    {
+        $qb->orderBy('part.id', 'ASC');
+        $qb->setMaxResults(1);
 
         return $qb->getQuery()->getOneOrNullResult();
     }

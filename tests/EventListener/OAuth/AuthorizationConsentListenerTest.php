@@ -343,7 +343,7 @@ final class AuthorizationConsentListenerTest extends WebTestCase
 
         $crawler = $httpClient->request('GET', $url);
         self::assertResponseIsSuccessful();
-        $token = $crawler->filter('input[name="_csrf_token"]')->attr('value');
+        $token = $crawler->filter('form:has([name="oauth_decision"]) input[name="_csrf_token"]')->attr('value');
 
         $httpClient->request('POST', $url, [
             'oauth_decision' => 'approve',
@@ -369,7 +369,7 @@ final class AuthorizationConsentListenerTest extends WebTestCase
 
         $crawler = $httpClient->request('GET', $url);
         self::assertResponseIsSuccessful();
-        $token = $crawler->filter('input[name="_csrf_token"]')->attr('value');
+        $token = $crawler->filter('form:has([name="oauth_decision"]) input[name="_csrf_token"]')->attr('value');
 
         $httpClient->request('POST', $url, [
             'oauth_decision' => 'approve',
@@ -379,5 +379,26 @@ final class AuthorizationConsentListenerTest extends WebTestCase
             'oauth_ttl_days' => '5000',
         ]);
         self::assertResponseStatusCodeSame(400);
+    }
+
+    /** Clients can register themselves without any login, so their name must never be interpreted as HTML */
+    public function testClientNameIsEscaped(): void
+    {
+        $httpClient = static::createClient();
+        $entityManager = static::getContainer()->get(EntityManagerInterface::class);
+        $admin = $entityManager->getRepository(User::class)->findOneBy(['name' => 'admin']);
+        self::assertInstanceOf(User::class, $admin);
+        $httpClient->loginUser($admin);
+
+        $redirectUri = 'https://client.example.invalid/callback';
+        $client = $this->createTestClient($httpClient, $redirectUri);
+        $client->setName('<b id="injected">App</b>');
+        static::getContainer()->get(ClientManagerInterface::class)->save($client);
+
+        $crawler = $httpClient->request('GET', $this->authorizeUrl($client, $redirectUri));
+        self::assertResponseIsSuccessful();
+
+        self::assertCount(0, $crawler->filter('#injected'));
+        self::assertStringContainsString('"<b id="injected">App</b>"', $crawler->filter('body')->text());
     }
 }

@@ -31,7 +31,9 @@ use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Schema\Identifier;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\ClassMetadata;
+use Doctrine\ORM\Mapping\JoinColumnMapping;
 use Doctrine\ORM\Mapping\ManyToManyOwningSideMapping;
+use Doctrine\ORM\Mapping\ToOneOwningSideMapping;
 
 use function array_reverse;
 use function assert;
@@ -189,9 +191,12 @@ class ResetAutoIncrementORMPurger implements PurgerInterface, ORMPurgerInterface
                 $connection->executeStatement($platform->getTruncateTableSQL($tbl, true));
             }
 
-            //Reseting autoincrement is only supported on MySQL platforms
-            if ($platform instanceof AbstractMySQLPlatform ) { //|| $platform instanceof SqlitePlatform) {
+            //On PostgreSQL the sequences are already reset by the truncate statement
+            if ($platform instanceof AbstractMySQLPlatform) {
                 $connection->executeQuery($this->getResetAutoIncrementSQL($tbl, $platform));
+            } elseif ($platform instanceof SQLitePlatform) {
+                //SQLite keeps the last used IDs in this table, even if the rows were deleted
+                $connection->executeStatement('DELETE FROM sqlite_sequence WHERE name = ?', [$tbl]);
             }
         }
 
@@ -201,6 +206,9 @@ class ResetAutoIncrementORMPurger implements PurgerInterface, ORMPurgerInterface
         } elseif ($platform instanceof SQLitePlatform) {
             $connection->executeQuery('PRAGMA foreign_keys = ON;');
         }
+
+        //The IDs of the deleted rows get reused, so the entity manager must not know the deleted entities anymore
+        $this->em->clear();
     }
 
     private function getResetAutoIncrementSQL(string $tableName, AbstractPlatform $platform): string
@@ -212,11 +220,6 @@ class ResetAutoIncrementORMPurger implements PurgerInterface, ORMPurgerInterface
         }
 
         throw new \RuntimeException("Resetting autoincrement is not supported on this platform!");
-
-        //This seems to cause problems somehow
-        /*if ($platform instanceof SqlitePlatform) {
-            return 'DELETE FROM `sqlite_sequence` WHERE name = \''.$tableIdentifier->getQuotedName($platform).'\';';
-        }*/
     }
 
     /**
@@ -247,6 +250,13 @@ class ResetAutoIncrementORMPurger implements PurgerInterface, ORMPurgerInterface
 
             foreach ($class->associationMappings as $assoc) {
                 if (! $assoc['isOwningSide']) {
+                    continue;
+                }
+
+                // The database resolves these references on its own, so they do not restrict the order. Respecting them
+                // would create cycles (e.g. parts <-> orderdetails), which get resolved in an arbitrary way
+                if ($assoc instanceof ToOneOwningSideMapping
+                    && array_all($assoc->joinColumns, static fn (JoinColumnMapping $column): bool => in_array(strtoupper($column->onDelete ?? ''), ['SET NULL', 'CASCADE'], true))) {
                     continue;
                 }
 

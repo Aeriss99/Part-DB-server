@@ -22,15 +22,18 @@ declare(strict_types=1);
 
 namespace App\Services\AdminPages\Extension;
 
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use App\Validator\Constraints\NoLockout;
 use App\Entity\UserSystem\User;
 use App\Events\SecurityEvent;
 use App\Events\SecurityEvents;
 use App\Services\AdminPages\AbstractAdminPageExtension;
+use App\Security\RecentLoginChecker;
 use App\Services\UserSystem\PermissionPresetsHelper;
 use App\Services\UserSystem\PermissionSchemaUpdater;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\SecurityBundle\Security;
-use Symfony\Component\EventDispatcher\EventDispatcherInterface;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -59,6 +62,7 @@ final class UserAdminExtension extends AbstractAdminPageExtension
         private readonly EntityManagerInterface $em,
         private readonly ValidatorInterface $validator,
         private readonly Security $security,
+        private readonly RecentLoginChecker $recentLoginChecker,
     ) {
     }
 
@@ -68,7 +72,7 @@ final class UserAdminExtension extends AbstractAdminPageExtension
             throw new \InvalidArgumentException('Expected ' . User::class . ', got ' . $entity::class . '.');
         }
 
-        $this->requireFullAuth();
+        $this->recentLoginChecker->denyUnlessRecentLogin();
         $this->permissionSchemaUpdater->userUpgradeSchemaRecursively($entity);
 
         // Handle 2FA reset
@@ -76,6 +80,7 @@ final class UserAdminExtension extends AbstractAdminPageExtension
             if (!$this->authChecker->isGranted('set_password', $entity)) {
                 throw new AccessDeniedException();
             }
+            $this->recentLoginChecker->denyUnlessRecentLogin(veryRecent: true);
             if ($this->csrfTokenManager->isTokenValid(new CsrfToken('reset_2fa'.$entity->getID(), (string) $request->request->get('_token')))) {
                 $entity->setGoogleAuthenticatorSecret(null);
                 $entity->setBackupCodes([]);
@@ -107,8 +112,12 @@ final class UserAdminExtension extends AbstractAdminPageExtension
                 throw new AccessDeniedException();
             }
             if ($this->csrfTokenManager->isTokenValid(new CsrfToken('reset_2fa'.$entity->getID(), (string) $request->request->get('_token')))) {
-                $this->permissionPresetsHelper->applyPreset($entity, (string) $request->request->get('permission_preset'));
-                $errors = $this->validator->validate($entity);
+                $preset = (string) $request->request->get('permission_preset');
+                if (!in_array($preset, PermissionPresetsHelper::PRESETS, true)) {
+                    throw new BadRequestHttpException('Unknown permission preset.');
+                }
+                $this->permissionPresetsHelper->applyPreset($entity, $preset);
+                $errors = $this->validator->validate($entity, new NoLockout());
                 if (count($errors) > 0) {
                     /** @var Session $session */
                     $session = $this->requestStack->getSession();
@@ -134,9 +143,22 @@ final class UserAdminExtension extends AbstractAdminPageExtension
 
     public function beforeNew(Request $request): ?Response
     {
-        $this->requireFullAuth();
+        $this->recentLoginChecker->denyUnlessRecentLogin();
 
         return null;
+    }
+
+    public function onClone(object $clone): void
+    {
+        if (!$clone instanceof User) {
+            throw new \InvalidArgumentException('Expected ' . User::class . ', got ' . $clone::class . '.');
+        }
+
+        //The permission fields are disabled for these users, so the copied permissions would be granted without a check
+        if (!$this->authChecker->isGranted('edit_permissions', $clone)) {
+            $clone->getPermissions()->resetPermissions();
+            $clone->setGroup(null);
+        }
     }
 
     public function beforeDelete(object $entity, Request $request): ?Response
@@ -145,7 +167,7 @@ final class UserAdminExtension extends AbstractAdminPageExtension
             throw new \InvalidArgumentException('Expected ' . User::class . ', got ' . $entity::class . '.');
         }
 
-        $this->requireFullAuth();
+        $this->recentLoginChecker->denyUnlessRecentLogin();
 
         if (User::ID_ANONYMOUS === $entity->getID()) {
             throw new \LogicException('You can not delete the anonymous user! It is needed for permission checking without a logged in user');
@@ -188,7 +210,12 @@ final class UserAdminExtension extends AbstractAdminPageExtension
 
         if (!empty($form['new_password']->getData())) {
             $entity->setPassword($this->passwordHasher->hashPassword($entity, $form['new_password']->getData()));
-            $entity->setNeedPwChange(true);
+
+            //Users have to change passwords set by somebody else, except if the option was explicitly unticked
+            $was_needed = $this->em->getUnitOfWork()->getOriginalEntityData($entity)['need_pw_change'] ?? false;
+            if (!$was_needed) {
+                $entity->setNeedPwChange(true);
+            }
 
             $event = new SecurityEvent($entity);
             $this->eventDispatcher->dispatch($event, SecurityEvents::PASSWORD_CHANGED);
@@ -204,17 +231,10 @@ final class UserAdminExtension extends AbstractAdminPageExtension
         }
 
         if (!empty($form['new_password']->getData())) {
+            //The option to force a password change is ticked by default in the form, so there is no need to set it here
             $entity->setPassword($this->passwordHasher->hashPassword($entity, $form['new_password']->getData()));
-            $entity->setNeedPwChange(true);
         }
 
         return true;
-    }
-
-    private function requireFullAuth(): void
-    {
-        if (!$this->authChecker->isGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER')) {
-            throw new AccessDeniedException('Full authentication required.');
-        }
     }
 }

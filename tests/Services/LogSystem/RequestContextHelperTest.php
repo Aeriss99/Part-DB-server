@@ -39,7 +39,7 @@ final class RequestContextHelperTest extends TestCase
             $requestStack->push($request);
         }
 
-        $consoleInfoHelper = $this->createMock(ConsoleInfoHelper::class);
+        $consoleInfoHelper = $this->createStub(ConsoleInfoHelper::class);
         $consoleInfoHelper->method('isCLI')->willReturn($isCLI);
 
         return new RequestContextHelper($requestStack, $consoleInfoHelper);
@@ -62,6 +62,10 @@ final class RequestContextHelperTest extends TestCase
         $helper = $this->getHelper('/api/parts');
         $this->assertSame(AccessMethod::API, $helper->getAccessMethod());
 
+        $helper = $this->getHelper('/kicad-api/v1/parts/1.json');
+        $this->assertSame(AccessMethod::API, $helper->getAccessMethod());
+
+        //Deprecated alias with locale prefix
         $helper = $this->getHelper('/en/kicad-api/v1/parts/1.json');
         $this->assertSame(AccessMethod::API, $helper->getAccessMethod());
     }

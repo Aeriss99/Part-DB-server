@@ -32,6 +32,7 @@ use Omines\DataTablesBundle\Adapter\Doctrine\Event\ORMAdapterQueryEvent;
 use Omines\DataTablesBundle\Adapter\Doctrine\ORMAdapter;
 use Omines\DataTablesBundle\Adapter\Doctrine\ORMAdapterEvents;
 use Omines\DataTablesBundle\Column\AbstractColumn;
+use Omines\DataTablesBundle\DataTable;
 use Symfony\Component\OptionsResolver\Options;
 use Symfony\Component\OptionsResolver\OptionsResolver;
 
@@ -168,10 +169,12 @@ class TwoStepORMAdapter extends ORMAdapter
         $state = $query->getState();
 
         // Apply definitive view state for current 'page' of the table
+        $sort_direction = \SortDirection::Ascending;
         foreach ($state->getOrderBy() as [$column, $direction]) {
             /** @var AbstractColumn $column */
             if ($column->isOrderable()) {
-                $builder->addOrderBy($column->getOrderField(), $direction);
+                $sort_direction = strtolower($direction) === DataTable::SORT_DESCENDING ? \SortDirection::Descending : \SortDirection::Ascending;
+                $builder->addOrderBy($column->getOrderField(), $sort_direction);
             }
         }
         if (null !== $state->getLength()) {
@@ -185,6 +188,10 @@ class TwoStepORMAdapter extends ORMAdapter
         if ($this->query_modifier !== null) {
             $builder = $this->query_modifier->__invoke($builder);
         }
+
+        //Rows with equal values would have no defined order, so that they could be skipped or repeated between two pages.
+        //This must be the last criterion, so it has to be added after the query modifier.
+        $builder->addOrderBy($query->get('rootAlias').'.'.$this->metadata->getSingleIdentifierFieldName(), $sort_direction);
 
         $id_query = $builder->getQuery();
         $event = new ORMAdapterQueryEvent($id_query);

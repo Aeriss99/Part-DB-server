@@ -28,9 +28,11 @@ use App\Services\AdminPages\AdminPageHandler;
 use App\Services\Trees\StructuralElementRecursionHelper;
 use Psr\Container\ContainerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
-use Symfony\Component\DependencyInjection\Attribute\TaggedLocator;
+use Symfony\Component\DependencyInjection\Attribute\AutowireLocator;
+use Symfony\Component\ExpressionLanguage\Expression;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Security\Http\Attribute\IsCsrfTokenValid;
 
 /**
  * Single generic controller for all admin CRUD pages.
@@ -42,7 +44,7 @@ final class AdminPageController extends AbstractController
     public function __construct(
         private readonly AdminPageHandler $handler,
         private readonly AdminCrudRegistry $adminCrudRegistry,
-        #[TaggedLocator(AdminPageExtensionInterface::class)]
+        #[AutowireLocator(AdminPageExtensionInterface::class)]
         private readonly ContainerInterface $extensions,
         private readonly StructuralElementRecursionHelper $recursionHelper,
     ) {
@@ -58,6 +60,7 @@ final class AdminPageController extends AbstractController
         return $this->handler->handleNew($entityClass, $id, $request, $this->ext($entityClass));
     }
 
+    #[IsCsrfTokenValid(new Expression("'delete' ~ args['id']"), '_token')]
     public function delete(string $entityClass, int $id, Request $request): Response
     {
         return $this->handler->handleDelete($entityClass, $id, $request, $this->ext($entityClass), $this->recursionHelper);

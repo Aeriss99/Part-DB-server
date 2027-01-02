@@ -24,14 +24,20 @@ namespace App\Controller;
 
 use App\Entity\UserSystem\User;
 use App\Entity\UserSystem\WebauthnKey;
+use App\Events\SecurityEvent;
+use App\Events\SecurityEvents;
+use App\Services\UserSystem\PasswordlessWebauthnManager;
+use App\Services\UserSystem\TFA\BackupCodeManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Jbtronics\TFAWebauthn\Services\TFAWebauthnRegistrationHelper;
 use RuntimeException;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 use function Symfony\Component\Translation\t;
 
@@ -40,6 +46,9 @@ class WebauthnKeyRegistrationController extends AbstractController
     public function __construct(
         #[Autowire('%partdb.demo_mode%')]
         private readonly bool $demo_mode,
+        private readonly PasswordlessWebauthnManager $passwordlessManager,
+        private readonly EventDispatcherInterface $eventDispatcher,
+        private readonly BackupCodeManager $backupCodeManager,
     )
     {
     }
@@ -47,8 +56,8 @@ class WebauthnKeyRegistrationController extends AbstractController
     #[Route(path: '/webauthn/register', name: 'webauthn_register')]
     public function register(Request $request, TFAWebauthnRegistrationHelper $registrationHelper, EntityManagerInterface $em): Response
     {
-        //When user change its settings, he should be logged  in fully.
-        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER');
+        //This is security relevant, so the user must have confirmed their identity recently
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_RECENTLY_IN_BROWSER');
 
         if ($this->demo_mode) {
             throw new RuntimeException('You can not do 2FA things in demo mode');
@@ -66,18 +75,22 @@ class WebauthnKeyRegistrationController extends AbstractController
 
         //If form was submitted, check the auth response
         if ($request->getMethod() === 'POST') {
-            $webauthnResponse = $request->request->get('_auth_code');
+            $webauthnResponse = $request->request->getString('_auth_code');
 
             //Retrieve other data from the form, that you want to store with the key
-            $keyName = $request->request->get('keyName');
-            if (empty($keyName)) {
+            //The key was already created on the device, so shorten the name if it is too long for the database
+            $keyName = mb_substr(trim($request->request->getString('keyName')), 0, 255);
+            if ($keyName === '') {
                 $keyName = 'Key ' . date('Y-m-d H:i:s');
             }
+
+            $passwordless = $this->passwordlessManager->isActiveRegistrationPasswordless();
 
             //Check the response
             try {
                 $new_key = $registrationHelper->checkRegistrationResponse($webauthnResponse);
-            } catch (\Exception) {
+            } catch (\Throwable) {
+                //Malformed responses can also cause errors like a TypeError
                 $this->addFlash('error', t('tfa_u2f.add_key.registration_error'));
                 return $this->redirectToRoute('webauthn_register');
             }
@@ -90,21 +103,43 @@ class WebauthnKeyRegistrationController extends AbstractController
             $keyEntity = WebauthnKey::fromRegistration($new_key);
             $keyEntity->setName($keyName);
             $keyEntity->setUser($user);
+            //If this is true, the check above has ensured that the key is suitable
+            $keyEntity->setPasswordlessLogin($passwordless);
 
             $em->persist($keyEntity);
+
+            //Password logins need the key from now on, so the user needs a way to log in if the key gets lost
+            $backup_codes_created = $user->getBackupCodes() === [];
+            $this->backupCodeManager->enableBackupCodes($user);
             $em->flush();
 
+            if ($passwordless) {
+                $this->eventDispatcher->dispatch(new SecurityEvent($user), SecurityEvents::PASSWORDLESS_ENABLED);
+            }
 
-            $this->addFlash('success', 'Key registered successfully');
-            return $this->redirectToRoute('user_settings');
+            $this->addFlash('success', t('tfa_u2f.add_key.success'));
+            return $this->redirectToRoute('user_settings', $backup_codes_created ? ['backup_codes_created' => 1] : []);
         }
 
 
-        return $this->render(
-            'security/webauthn/webauthn_register.html.twig',
-            [
-                'registrationRequest' => $registrationHelper->generateRegistrationRequestAsJSON(),
-            ]
+        return $this->render('security/webauthn/webauthn_register.html.twig');
+    }
+
+    /**
+     * Returns the options, which the browser needs to create a new key.
+     */
+    #[Route(path: '/webauthn/register/options', name: 'webauthn_register_options', methods: ['POST'])]
+    public function registerOptions(Request $request): JsonResponse
+    {
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER');
+
+        $user = $this->getUser();
+        if ($this->demo_mode || !$user instanceof User || $user->isSamlUser()) {
+            throw $this->createAccessDeniedException('This user can not register security keys!');
+        }
+
+        return JsonResponse::fromJsonString(
+            $this->passwordlessManager->startRegistration($request->request->getBoolean('passwordless'))
         );
     }
 }

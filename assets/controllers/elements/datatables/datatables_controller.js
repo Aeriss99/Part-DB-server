@@ -55,7 +55,10 @@ export default class extends Controller {
     };
 
     /** The datatable instance associated with this controller instance */
-    _dt;
+    _dt = null;
+
+    /** Identifies the current connection of the controller. Null if it is disconnected */
+    _connection = null;
 
     getStateSaveKey() {
         let key = 'dt_state_'
@@ -187,6 +190,7 @@ export default class extends Controller {
 
             rowCallback: this._rowCallback.bind(this),
             stateSave: true,
+            stateDuration: 0, //Keep the state forever, by default datatables ignores states older than 2 hours
             stateSaveCallback: this.stateSaveCallback.bind(this),
             stateLoadCallback: this.stateLoadCallback.bind(this),
         };
@@ -198,14 +202,26 @@ export default class extends Controller {
             };
         }
 
-        const promise = initDataTables(this.dtTarget, settings, options)
+        //The controller can be disconnected (and even connected again), before the table is loaded
+        const connection = {};
+        this._connection = connection;
+
+        const promise = initDataTables(this.dtTarget, settings, options, () => this._connection !== connection)
             //Register error handler
             .catch(err => {
                 console.error("Error initializing datatables: " + err);
+                return null;
             });
 
+        //Calls the callback only, if the table was really created
+        const onLoaded = (callback) => promise.then((dt) => {
+            if (dt) {
+                callback(dt);
+            }
+        });
+
         //Fix height of the length selector
-        promise.then((dt) => {
+        onLoaded((dt) => {
             //Find all length selectors (select with name dt_length), which are inside a label
             const lengthSelectors = document.querySelectorAll('label select[name="dt_length"]');
             //And remove the surrounding label, while keeping the select with all event handlers
@@ -221,7 +237,7 @@ export default class extends Controller {
         });
 
         //Dispatch an event to let others know that the datatables has been loaded
-        promise.then((dt) => {
+        onLoaded((dt) => {
             const event = new CustomEvent(EVENT_DT_LOADED, {bubbles: true});
             this.element.dispatchEvent(event);
 
@@ -229,28 +245,36 @@ export default class extends Controller {
         });
 
         //Register event handlers
-        promise.then((dt) => {
+        onLoaded((dt) => {
             //Deselect all rows before registering the event handler
             dt.rows().deselect();
 
             dt.on('select.dt deselect.dt', this._onSelectionChange.bind(this));
+
+            //A redraw (e.g. by changing the page, sorting or searching) replaces the rows without triggering a deselect
+            //event. So the selection has to be updated here too, otherwise actions would use rows that are not shown anymore
+            dt.on('draw.dt', (e) => this._onSelectionChange(e, dt, null));
         });
 
-        promise.then((dt) => {
+        onLoaded((dt) => {
             //Recalculate the fixed header offset, as the navbar should be rendered now
             dt.fixedHeader.headerOffset(document.getElementById('navbar')?.offsetHeight);
         });
 
         //Allow to further configure the datatable
-        promise.then(this._afterLoaded.bind(this));
+        onLoaded(this._afterLoaded.bind(this));
 
 
         console.debug('Datatables inited.');
     }
 
     disconnect() {
+        //Do not create the table anymore, if it is still loading
+        this._connection = null;
+
         //Destroy the datatable element
-        this._dt.destroy();
+        this._dt?.destroy();
+        this._dt = null;
         console.debug("Datatables destroyed.");
     }
 
@@ -281,7 +305,7 @@ export default class extends Controller {
 
     invertSelection() {
         //Do nothing if the datatable is not selectable
-        if(!this.isSelectable()) {
+        if(!this.isSelectable() || !this._dt) {
             return;
         }
 

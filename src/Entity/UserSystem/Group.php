@@ -23,6 +23,7 @@ declare(strict_types=1);
 namespace App\Entity\UserSystem;
 
 use App\Entity\Attachments\Attachment;
+use App\Entity\Base\AbstractDBElement;
 use App\Validator\Constraints\NoLockout;
 use Doctrine\DBAL\Types\Types;
 use App\Entity\Attachments\GroupAttachment;
@@ -39,6 +40,7 @@ use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 use SortDirection;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 
@@ -48,12 +50,13 @@ use Symfony\Component\Validator\Constraints as Assert;
  * @extends AbstractStructuralDBElement<GroupAttachment, GroupParameter, GroupAlternativeName>
  */
 #[EntityConfig(routeBase: 'group', icon: 'fa-users')]
-#[AdminCrud(formClass: GroupAdminForm::class, extensionClass: GroupAdminExtension::class, showAlternativeNames: false)]
+#[AdminCrud(formClass: GroupAdminForm::class, extensionClass: GroupAdminExtension::class, showParametersTab: false, showAlternativeNames: false)]
 #[ORM\Entity]
 #[ORM\Table('`groups`')]
 #[ORM\Index(name: 'group_idx_name', columns: ['name'])]
 #[ORM\Index(name: 'group_idx_parent_name', columns: ['parent_id', 'name'])]
 #[NoLockout]
+#[DiscriminatorMapType('group', class: AbstractDBElement::class)]
 class Group extends AbstractStructuralDBElement implements HasPermissionsInterface
 {
     #[ORM\OneToMany(targetEntity: self::class, mappedBy: 'parent')]
@@ -103,7 +106,7 @@ class Group extends AbstractStructuralDBElement implements HasPermissionsInterfa
     protected Collection $parameters;
 
     #[ORM\OneToMany(targetEntity: GroupAlternativeName::class, mappedBy: 'element', cascade: ['persist', 'remove'], orphanRemoval: true)]
-    #[ORM\OrderBy(['sort_index' => 'ASC', 'name' => 'ASC'])]
+    #[ORM\OrderBy(['sort_index' => SortDirection::Ascending, 'name' => SortDirection::Ascending])]
     protected Collection $alternative_names;
 
     public function __construct()
@@ -115,6 +118,18 @@ class Group extends AbstractStructuralDBElement implements HasPermissionsInterfa
         $this->permissions = new PermissionData();
         $this->users = new ArrayCollection();
         $this->children = new ArrayCollection();
+    }
+
+    public function __clone()
+    {
+        //Embeddables are shared by a shallow copy, so changes to the clone would also change the original group
+        $this->permissions = clone $this->getPermissions();
+
+        if ($this->id) {
+            //The users still belong to the original group
+            $this->users = new ArrayCollection();
+        }
+        parent::__clone();
     }
 
     /**

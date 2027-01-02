@@ -293,6 +293,33 @@ To run phpunit testing:
 docker compose -f compose.dev.yaml run --rm partdb php bin/phpunit <test file>
 ```
 
+### Running the whole test suite
+
+Without Docker, the test environment (database and fixtures) is set up with `make test-setup`. Afterwards the tests can be
+run with:
+
+```bash
+make test-run       # sequentially with PHPUnit
+make test-parallel  # in parallel with ParaTest, several times faster
+```
+
+`make test-parallel` uses 8 worker processes by default, which can be changed with `PARATEST_PROCESSES`:
+
+```bash
+make test-parallel PARATEST_PROCESSES=4
+```
+
+Each worker is identified by the `TEST_TOKEN` environment variable set by ParaTest:
+
+* With SQLite, every worker works on its own copy of the test database (`var/app_test_paratest<token>.db`), which is
+  created from `var/app_test.db` in `tests/bootstrap.php`. With MySQL or PostgreSQL, the database name gets the token as
+  suffix (see `config/packages/doctrine.yaml`), so these databases have to be set up for every worker yourself.
+* Every worker has its own application cache directory (see `config/packages/test/cache.yaml`).
+
+Tests must not depend on other tests or on the execution order. Files written to shared places (like `public/media`) need
+unique names, otherwise the workers interfere with each other.
+
+### Code coverage
 
 To run code coverage test:
 
@@ -479,10 +506,10 @@ These are listed as "automatic" below, so you don't have to look for them.
   `ElementTypeNameGeneratorTest::testEveryElementTypeHasLabelTranslations` fails if they are missing.
   * Automatic: the `type_label()` / `type_label_p()` Twig functions, the `[value]` / `[[value]]` synonym placeholders
     (see `CONTRIBUTING.md`), the synonym settings and `entity_type()` in label templates.
-* **Event log**: add a case to `App\Entity\LogSystem\LogTargetType` with the next free number and map it in `toClass()`.
-  Also add a label for it in the target type filter of `App\Form\Filters\LogFilterType`.
-* **Serializer type**: add the entity to the `#[DiscriminatorMap]` of `App\Entity\Base\AbstractDBElement`. This is the
-  type name used by the import/export and the API.
+* **Event log**: add a case to `App\Entity\LogSystem\LogTargetType` with the next free number. It must have the
+  same name as the `ElementTypes` case, as its class and label are derived from there.
+* **Serializer type**: add `#[DiscriminatorMapType('x', class: AbstractDBElement::class)]` (from the Symfony serializer) to
+  the entity. This is the type name used by the import/export and the API.
 
 > [!WARNING]
 > The values of the `LogTargetType` cases, the Doctrine discriminator maps and the serializer/API type names are stored
@@ -511,8 +538,10 @@ Needed if the entity extends `AttachmentContainingDBElement` (directly or indire
   mapping (see `TagAttachment`).
 * In the entity, map the `attachments` association (the name is required for the automatic detection) and the
   `master_picture_attachment` association.
-* Register the attachment class in `Attachment::ORM_DISCRIMINATOR_MAP` and `Attachment::API_DISCRIMINATOR_MAP`, and in
-  the serializer `#[DiscriminatorMap]` of `AbstractDBElement`.
+* Register the attachment class in `Attachment::ORM_DISCRIMINATOR_MAP`.
+* Add `#[DiscriminatorMapType('x_attachment', class: AbstractDBElement::class)]` and
+  `#[DiscriminatorMapType('X', class: Attachment::class)]` to the attachment class. The latter is the `_type` used by the
+  API, and should be the same as the API Platform short name of the owning entity.
 * Automatic: the upload folder, the target type choices of the attachment list filter, the resolution of deleted
   attachments when undoing log entries, and attachment permissions (they are delegated to the owning element).
 
@@ -523,8 +552,9 @@ Needed if the entity extends `AbstractStructuralDBElement`.
 * Create `XParameter extends AbstractParameter` in `src/Entity/Parameters/` with `ALLOWED_ELEMENT_CLASS` and the
   `element` mapping (see `TagParameter`).
 * In the entity, map the `parameters` association (the name is required for the automatic detection).
-* Register the parameter class in the `#[ORM\DiscriminatorMap]` of `AbstractParameter` (next free number) and in
-  `AbstractParameter::API_DISCRIMINATOR_MAP`.
+* Register the parameter class in the `#[ORM\DiscriminatorMap]` of `AbstractParameter` (next free number).
+* Add `#[DiscriminatorMapType('X', class: AbstractParameter::class)]` to the parameter class. This is the `_type` used by
+  the API, and should be the same as the API Platform short name of the owning entity.
 * Add a branch for the parameter class to `App\Security\Voter\ParameterVoter` (permission used when no concrete
   element is known).
 * Automatic: the parameter name autocomplete (`ParameterType` and the typeahead endpoint) and the resolution of deleted
@@ -579,7 +609,7 @@ Needed for structural elements that parts are assigned to and that should be sel
 ## 9. Optional integrations
 
 * **REST API**: add `#[ApiResource]` (and the API Platform filters) to the entity, like `Category`. The API type names
-  come from the discriminator maps of section 1, 3 and 4.
+  come from the `#[DiscriminatorMapType]` attributes of section 1, 3 and 4.
 * **Label templates**: to allow methods of the entity in user-defined Twig label templates, add them to
   `ALLOWED_METHODS` in `App\Services\LabelSystem\SandboxedTwigFactory`.
 * **Statistics page**: `App\Services\Tools\StatisticsHelper::getDataStructuresCount()` and

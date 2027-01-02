@@ -26,6 +26,7 @@ import "katex/dist/katex.css";
 import TomSelect_click_to_edit from '../../tomselect/click_to_edit/click_to_edit'
 import TomSelect_autoselect_typed from '../../tomselect/autoselect_typed/autoselect_typed'
 import TomSelect_form_reset_handler from '../../tomselect/form_reset_handler/form_reset_handler'
+import { encodeQueryForPath } from "../../js/lib/typeahead.js";
 
 TomSelect.define('click_to_edit', TomSelect_click_to_edit)
 TomSelect.define('autoselect_typed', TomSelect_autoselect_typed)
@@ -76,7 +77,7 @@ export default class extends Controller
             selectOnTab: true,
             create: true,
             searchField: "name",
-            //labelField: "name",
+            labelField: "name",
             valueField: "name",
             clearAfterSelect: true,
             onItemAdd: this.onItemAdd.bind(this),
@@ -86,12 +87,12 @@ export default class extends Controller
                         + '<span>' + escape(data.name) + '</span><br>';
 
                     if (data.symbol) {
-                        tmp += '<span>' + katex.renderToString(data.symbol) + '</span>'
+                        tmp += '<span>' + katex.renderToString(data.symbol, {throwOnError: false}) + '</span>'
                     }
                     if (data.unit) {
                         let unit  = data.unit.replace(/%/g, '\\%');
                         unit = "\\mathrm{" + unit + "}";
-                        tmp += '<span class="ms-2">' + katex.renderToString('[' + unit + ']') + '</span>'
+                        tmp += '<span class="ms-2">' + katex.renderToString('[' + unit + ']', {throwOnError: false}) + '</span>'
                     }
 
 
@@ -119,7 +120,8 @@ export default class extends Controller
         if(this.urlValue) {
             const base_url = this.urlValue;
             settings.load = (query, callback) => {
-                const url = base_url.replace('__QUERY__', encodeURIComponent(query));
+                //Slashes stay unencoded, as webservers like Apache reject encoded ones in the path
+                const url = base_url.replace('__QUERY__', encodeQueryForPath(query));
 
                 fetch(url)
                     .then(response => response.json())

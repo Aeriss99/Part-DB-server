@@ -26,6 +26,8 @@ use Symfony\Component\Console\Attribute\AsCommand;
 use App\Services\Attachments\AttachmentManager;
 use App\Services\Attachments\AttachmentPathResolver;
 use App\Services\Attachments\AttachmentReverseSearch;
+use App\Services\System\SQLiteDatabaseFile;
+use Doctrine\ORM\EntityManagerInterface;
 use IntlDateFormatter;
 use Locale;
 use Symfony\Component\Console\Command\Command;
@@ -34,6 +36,7 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Filesystem\Path;
 use Symfony\Component\Finder\Finder;
 use Symfony\Component\Mime\MimeTypes;
 
@@ -46,7 +49,8 @@ class CleanAttachmentsCommand extends Command
 {
     protected MimeTypes $mimeTypeGuesser;
 
-    public function __construct(protected AttachmentManager $attachment_helper, protected AttachmentReverseSearch $reverseSearch, protected AttachmentPathResolver $pathResolver)
+    public function __construct(protected AttachmentManager $attachment_helper, protected AttachmentReverseSearch $reverseSearch, protected AttachmentPathResolver $pathResolver,
+        private readonly EntityManagerInterface $entityManager)
     {
         $this->mimeTypeGuesser = new MimeTypes();
         parent::__construct();
@@ -75,6 +79,11 @@ class CleanAttachmentsCommand extends Command
 
         //Ignore automigration folder
         $finder->exclude('.automigration-backup');
+        //Attachments are always stored in subfolders. Files directly in the secure folder belong to Part-DB (e.g. the
+        //database of the docker images and the OAuth keys) or were put there by the administrator
+        $securePathNormalized = Path::canonicalize($securePath);
+        $finder->filter(fn (\SplFileInfo $file): bool => Path::canonicalize($file->getPath()) !== $securePathNormalized
+            && !SQLiteDatabaseFile::matches($this->entityManager->getConnection(), $file->getPathname()));
 
         $fs = new Filesystem();
 
@@ -110,6 +119,7 @@ class CleanAttachmentsCommand extends Command
             $fs->remove($file_list);
             //Delete empty folders:
             $this->removeEmptySubFolders($mediaPath);
+            $this->removeEmptySubFolders($securePath);
 
             $io->success('All abandoned files were removed.');
         } else {
@@ -120,17 +130,22 @@ class CleanAttachmentsCommand extends Command
     }
 
     /**
-     * This function removes all empty folders inside $path. Taken from https://stackoverflow.com/a/1833681.
+     * This function removes all empty folders inside $path. The folder $path itself is always kept.
      *
      * @param  string  $path The path in which the empty folders should be deleted
      */
-    protected function removeEmptySubFolders(string $path): bool
+    protected function removeEmptySubFolders(string $path): void
     {
-        $empty = true;
-        foreach (glob($path.DIRECTORY_SEPARATOR.'*') as $file) {
-            $empty &= is_dir($file) && $this->removeEmptySubFolders($file);
-        }
+        foreach (new \FilesystemIterator($path) as $file) {
+            if ($file->isLink() || !$file->isDir()) {
+                continue;
+            }
 
-        return $empty && rmdir($path);
+            $this->removeEmptySubFolders($file->getPathname());
+            //Hidden files count as content too
+            if (!(new \FilesystemIterator($file->getPathname()))->valid()) {
+                rmdir($file->getPathname());
+            }
+        }
     }
 }

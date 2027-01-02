@@ -28,10 +28,12 @@ use App\Services\Parts\ExternalLinks\ExternalPartLinkIcon;
 use App\Services\Parts\ExternalLinks\ExternalPartLinkSourceType;
 use Symfony\Component\Form\Extension\Validator\ValidatorExtension;
 use Symfony\Component\Form\PreloadedExtension;
+use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use Symfony\Component\Form\Test\TypeTestCase;
 use Symfony\Component\Validator\Validation;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
+#[AllowMockObjectsWithoutExpectations]
 final class ExternalPartLinkRulesCollectionTypeTest extends TypeTestCase
 {
     protected function getExtensions(): array
@@ -99,5 +101,24 @@ final class ExternalPartLinkRulesCollectionTypeTest extends TypeTestCase
             'open_new_tab' => true,
             'enabled' => true,
         ]], $form->getData());
+    }
+
+    public function testDisabledRuleStaysDisabled(): void
+    {
+        $form = $this->factory->create(ExternalPartLinkRulesCollectionType::class, [
+            [
+                'name' => 'Disabled',
+                'source_type' => 'template',
+                'source' => 'https://example.com/?q={mpn}',
+                'icon' => 'search',
+                'open_new_tab' => true,
+                'enabled' => false,
+            ],
+        ]);
+
+        $view = $form->createView();
+        $this->assertFalse($view->children[0]->children['enabled']->vars['checked']);
+        //New rules are enabled by default
+        $this->assertTrue($view->vars['prototype']->children['enabled']->vars['checked']);
     }
 }

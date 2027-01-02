@@ -33,7 +33,7 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.2'
+          php-version: '8.4'
           coverage: none
           ini-values: xdebug.max_nesting_level=1000
           extensions: mbstring, intl, gd, xsl, gmp, bcmath, :php-psr
@@ -57,7 +57,7 @@ jobs:
       - name: Setup node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: yarn
 
       - name: Install yarn dependencies
@@ -82,8 +82,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php-versions: ['8.2', '8.3', '8.4', '8.5', '8.6' ]
+        php-versions: ['8.4', '8.5', '8.6' ]
         db-type: [ 'mysql', 'sqlite', 'postgres' ]
+        include:
+          # Test the minimum supported version of MariaDB (see App\Services\Doctrine\DatabaseVersionChecker)
+          - php-versions: '8.4'
+            db-type: 'mariadb'
 
     env:
       # Note that we set DATABASE URL later based on our db-type matrix value
@@ -92,6 +96,7 @@ jobs:
       PHP_VERSION: ${{ matrix.php-versions }}
       DB_TYPE: ${{ matrix.db-type }}
       CHECK_FOR_UPDATES: false  # Disable update checks for tests
+      PARATEST_PROCESSES: 4  # The number of CPU cores of the runners
       # Only collect coverage in a few jobs, as it slows down the test run considerably
       COLLECT_COVERAGE: ${{ matrix.php-versions == '8.5' && matrix.db-type != 'postgres' }}
 
@@ -99,6 +104,10 @@ jobs:
       - name: Set Database env for MySQL
         run: echo "DATABASE_URL=mysql://root:root@127.0.0.1:3306/partdb?serverVersion=8.0.35" >> $GITHUB_ENV
         if: matrix.db-type == 'mysql'
+
+      - name: Set Database env for MariaDB
+        run: echo "DATABASE_URL=mysql://root:root@127.0.0.1:3306/partdb?serverVersion=10.11.6-MariaDB" >> $GITHUB_ENV
+        if: matrix.db-type == 'mariadb'
 
       - name: Set Database env for SQLite
         run: echo "DATABASE_URL="sqlite:///%kernel.project_dir%/var/app_test.db"" >> $GITHUB_ENV
@@ -122,6 +131,17 @@ jobs:
       - name: Start MySQL
         run: sudo systemctl start mysql.service
         if: matrix.db-type == 'mysql'
+
+      # The preinstalled MySQL client is replaced by the MariaDB one, as its mysqldump can not dump MariaDB databases
+      - name: Start MariaDB
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mariadb-client
+          docker run -d --name mariadb -p 3306:3306 -e MARIADB_ROOT_PASSWORD=root \
+            --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=2s --health-retries=30 mariadb:10.11
+          timeout 90 bash -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" mariadb)" = "healthy" ]; do sleep 1; done' \
+            || { docker logs mariadb; exit 1; }
+        if: matrix.db-type == 'mariadb'
 
         # Replace the scram-sha-256 with trust for host connections, to avoid password authentication
       - name: Start PostgreSQL
@@ -162,7 +182,7 @@ jobs:
 
       - name: Create DB
         run: php bin/console --env test doctrine:database:create --if-not-exists -n
-        if: matrix.db-type == 'mysql' || matrix.db-type == 'postgres'
+        if: matrix.db-type != 'sqlite'
 
       # .env.test enables the OAuth2 server (OAUTH_SERVER_ENABLED=1), and its tests actually sign/verify
       # JWTs, so - unlike a real deployment, which works fine without this - CI needs a real keypair.
@@ -176,12 +196,25 @@ jobs:
       - name: Load fixtures
         run: php bin/console --env test partdb:fixtures:load -n
 
+      # Every ParaTest worker needs its own database, whose name ends with its TEST_TOKEN (see config/packages/doctrine.yaml).
+      # For SQLite the copies are created by tests/bootstrap.php. The database without token is still needed for the
+      # command tests below.
+      - name: Prepare databases for the parallel test workers
+        run: |
+          for token in $(seq 1 $PARATEST_PROCESSES); do
+            export TEST_TOKEN=$token
+            php bin/console --env test doctrine:database:create --if-not-exists -n
+            php bin/console --env test doctrine:migrations:migrate -n
+            php bin/console --env test partdb:fixtures:load -n
+          done
+        if: matrix.db-type != 'sqlite'
+
       - name: Run PHPunit
         run: |
           if [ "$COLLECT_COVERAGE" = "true" ]; then
-            ./bin/phpunit --coverage-clover=coverage.xml
+            vendor/bin/paratest -p$PARATEST_PROCESSES --coverage-clover=coverage.xml
           else
-            ./bin/phpunit
+            vendor/bin/paratest -p$PARATEST_PROCESSES
           fi
 
       - name: Upload coverage
@@ -209,6 +242,6 @@ jobs:
 
       - name: Test legacy Part-DB import
         run: bash .github/assets/legacy_import/test_legacy_import.sh
-        if: matrix.db-type == 'mysql' && matrix.php-versions == '8.2'
+        if: matrix.db-type == 'mysql' && matrix.php-versions == '8.4'
         env:
           DATABASE_URL: mysql://root:root@localhost:3306/legacy_db

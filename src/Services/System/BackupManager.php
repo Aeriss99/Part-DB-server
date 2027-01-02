@@ -22,6 +22,7 @@ declare(strict_types=1);
 
 namespace App\Services\System;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\MariaDBPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
@@ -30,6 +31,8 @@ use Psr\Log\LoggerInterface;
 use Shivas\VersioningBundle\Service\VersionManagerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Finder\Finder;
+use Symfony\Component\Finder\SplFileInfo;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
@@ -42,6 +45,43 @@ use Symfony\Component\Process\Process;
 readonly class BackupManager
 {
     private const BACKUP_DIR = 'var/backups';
+
+    /**
+     * Drops everything in the current schema, as the dump can only be restored into an empty one. Tables that were added
+     * after the backup must be dropped too, otherwise later migrations would fail to create them again.
+     * The schema itself is kept, as it often belongs to another user. Objects of extensions are kept too.
+     */
+    private const POSTGRESQL_CLEAR_SCHEMA = <<<'SQL'
+        SET lock_timeout = '60s';
+        DO $$
+        DECLARE statement text;
+        BEGIN
+            FOR statement IN
+                SELECT drops.sql FROM (
+                    --The sequences of identity columns can only be dropped together with their table, so drop the tables first
+                    SELECT CASE relkind WHEN 'S' THEN 1 ELSE 0 END AS position, 'pg_class'::regclass AS catalog, oid, relnamespace AS namespace, format('DROP %s IF EXISTS %I.%I CASCADE',
+                        CASE relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE' WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END,
+                        current_schema(), relname) AS sql
+                        FROM pg_class WHERE relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+                    UNION ALL
+                    SELECT 2, 'pg_proc'::regclass, oid, pronamespace, format('DROP ROUTINE IF EXISTS %I.%I(%s) CASCADE',
+                        current_schema(), proname, pg_get_function_identity_arguments(oid))
+                        FROM pg_proc
+                    UNION ALL
+                    SELECT 3, 'pg_type'::regclass, oid, typnamespace, format('DROP TYPE IF EXISTS %I.%I CASCADE', current_schema(), typname)
+                        FROM pg_type WHERE typtype IN ('e', 'd', 'r')
+                    UNION ALL
+                    SELECT 4, 'pg_collation'::regclass, oid, collnamespace, format('DROP COLLATION IF EXISTS %I.%I CASCADE', current_schema(), collname)
+                        FROM pg_collation
+                ) drops
+                WHERE drops.namespace = current_schema()::regnamespace
+                    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = drops.catalog AND d.objid = drops.oid AND d.deptype = 'e')
+                ORDER BY drops.position
+            LOOP
+                EXECUTE statement;
+            END LOOP;
+        END $$
+        SQL;
 
     public function __construct(
         #[Autowire(param: 'kernel.project_dir')]
@@ -172,7 +212,7 @@ readonly class BackupManager
             if ($zip->open($backupPath) === true) {
                 $info['contains_database'] = $zip->locateName('database.sql') !== false || $zip->locateName('var/app.db') !== false;
                 $info['contains_config'] = $zip->locateName('.env.local') !== false || $zip->locateName('config/parameters.yaml') !== false;
-                $info['contains_attachments'] = $zip->locateName('public/media/') !== false || $zip->locateName('uploads/') !== false;
+                $info['contains_attachments'] = $this->containsAttachments($zip);
                 $zip->close();
             }
         } catch (\Exception $e) {
@@ -180,6 +220,22 @@ readonly class BackupManager
         }
 
         return $info;
+    }
+
+    /**
+     * Check if the backup contains attachment files. The backups only contain entries for files, but not for folders.
+     */
+    private function containsAttachments(\ZipArchive $zip): bool
+    {
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = (string) $zip->getNameIndex($i);
+            //Ignore folders and the hidden files, which are part of Part-DB itself (e.g. .htaccess)
+            if (preg_match('#^(public/media|uploads)/(.*/)?[^./][^/]*$#', $name) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -255,8 +311,9 @@ readonly class BackupManager
             $stepStart = microtime(true);
 
             // Step 1: Extract backup to temp directory
-            $tempDir = sys_get_temp_dir() . '/partdb_restore_' . uniqid();
-            $this->filesystem->mkdir($tempDir);
+            // It contains secrets and the whole database, so other users of the system must not be able to read it
+            $tempDir = sys_get_temp_dir() . '/partdb_restore_' . bin2hex(random_bytes(8));
+            $this->filesystem->mkdir($tempDir, 0700);
 
             $zip = new \ZipArchive();
             if ($zip->open($backupPath) !== true) {
@@ -377,35 +434,7 @@ readonly class BackupManager
                     throw new \RuntimeException('MySQL import failed: ' . $process->getErrorOutput());
                 }
             } elseif ($platform instanceof PostgreSQLPlatform) {
-                // Use psql command to import
-                $psqlCmd = 'psql';
-                if (isset($params['host'])) {
-                    $psqlCmd .= ' -h ' . escapeshellarg($params['host']);
-                }
-                if (isset($params['port'])) {
-                    $psqlCmd .= ' -p ' . escapeshellarg((string)$params['port']);
-                }
-                if (isset($params['user'])) {
-                    $psqlCmd .= ' -U ' . escapeshellarg($params['user']);
-                }
-                if (isset($params['dbname'])) {
-                    $psqlCmd .= ' -d ' . escapeshellarg($params['dbname']);
-                }
-                $psqlCmd .= ' -f ' . escapeshellarg($sqlFile);
-
-                // Set PGPASSWORD environment variable if password is provided
-                $env = null;
-                if (isset($params['password']) && $params['password']) {
-                    $env = ['PGPASSWORD' => $params['password']];
-                }
-
-                // Execute using shell
-                $process = Process::fromShellCommandline($psqlCmd, $this->projectDir, $env, null, 300);
-                $process->run();
-
-                if (!$process->isSuccessful()) {
-                    throw new \RuntimeException('PostgreSQL import failed: ' . $process->getErrorOutput());
-                }
+                $this->restorePostgreSQLDump($connection, $sqlFile);
             } else {
                 throw new \RuntimeException('Unsupported database platform for restore');
             }
@@ -422,7 +451,66 @@ readonly class BackupManager
             return;
         }
 
-        $this->logger->warning('No database found in backup');
+        throw new \RuntimeException('The backup does not contain a database!');
+    }
+
+    /**
+     * Replaces the content of the PostgreSQL database with the given dump. This is done in one transaction, so the
+     * database stays unchanged, if the dump can not be restored completely.
+     */
+    private function restorePostgreSQLDump(Connection $connection, string $sqlFile): void
+    {
+        $params = $connection->getParams();
+        $this->disableUnsupportedDumpSettings($connection, $sqlFile);
+        //The tables can not be dropped, while our own connection still uses them
+        $connection->close();
+
+        //Without ON_ERROR_STOP psql ignores all errors, and reports success even if nothing was restored
+        $command = ['psql', '--no-psqlrc', '--quiet', '--set=ON_ERROR_STOP=1', '--single-transaction'];
+        foreach (['host' => '--host', 'port' => '--port', 'user' => '--username', 'dbname' => '--dbname'] as $param => $option) {
+            if (isset($params[$param]) && $params[$param] !== '') {
+                $command[] = $option.'='.$params[$param];
+            }
+        }
+        array_push($command, '--command='.self::POSTGRESQL_CLEAR_SCHEMA, '--file='.$sqlFile);
+
+        $env = isset($params['password']) && $params['password'] ? ['PGPASSWORD' => $params['password']] : null;
+        $process = new Process($command, $this->projectDir, $env, null, 300);
+        $process->run();
+
+        if (!$process->isSuccessful()) {
+            throw new \RuntimeException('PostgreSQL import failed: ' . $process->getErrorOutput());
+        }
+    }
+
+    /**
+     * Newer versions of pg_dump write settings to the start of the dump, that older servers do not know (e.g.
+     * transaction_timeout, which was added in PostgreSQL 17). They are not needed, so comment them out.
+     */
+    private function disableUnsupportedDumpSettings(Connection $connection, string $sqlFile): void
+    {
+        $supported = $connection->fetchFirstColumn('SELECT name FROM pg_settings');
+
+        $handle = fopen($sqlFile, 'rb+');
+        if ($handle === false) {
+            throw new \RuntimeException('Could not open the database dump!');
+        }
+
+        try {
+            $position = 0;
+            //The settings are written before the first object is created
+            while (($line = fgets($handle)) !== false && !str_starts_with($line, 'CREATE ')) {
+                $next = ftell($handle);
+                if (preg_match('/^SET (\w+) = /', $line, $matches) === 1 && !in_array($matches[1], $supported, true)) {
+                    fseek($handle, $position);
+                    fwrite($handle, '--');
+                    fseek($handle, $next);
+                }
+                $position = $next;
+            }
+        } finally {
+            fclose($handle);
+        }
     }
 
     /**
@@ -447,6 +535,13 @@ readonly class BackupManager
         if (file_exists($bannerMd)) {
             $this->filesystem->copy($bannerMd, $this->projectDir . '/config/banner.md', true);
         }
+
+        // Restore the custom KiCad lists
+        foreach (['public/kicad/footprints_custom.txt', 'public/kicad/symbols_custom.txt'] as $file) {
+            if (file_exists($tempDir . '/' . $file)) {
+                $this->filesystem->copy($tempDir . '/' . $file, $this->projectDir . '/' . $file, true);
+            }
+        }
     }
 
     /**
@@ -463,7 +558,12 @@ readonly class BackupManager
         // Restore uploads
         $uploads = $tempDir . '/uploads';
         if (is_dir($uploads)) {
-            $this->filesystem->mirror($uploads, $this->projectDir . '/uploads', null, ['override' => true]);
+            $target = $this->projectDir . '/uploads';
+            //Older backups can contain a copy of the database there, which must not replace the current one
+            $files = (new Finder())->in($uploads)->ignoreDotFiles(false)->ignoreVCS(false)
+                ->filter(fn (SplFileInfo $file): bool => !SQLiteDatabaseFile::matches($this->entityManager->getConnection(),
+                    $target . '/' . $file->getRelativePathname()));
+            $this->filesystem->mirror($uploads, $target, $files, ['override' => true]);
         }
     }
 }

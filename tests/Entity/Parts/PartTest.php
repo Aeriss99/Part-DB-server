@@ -22,6 +22,8 @@ declare(strict_types=1);
 
 namespace App\Tests\Entity\Parts;
 
+use App\Entity\ProjectSystem\ProjectBOMEntry;
+use App\Entity\ProjectSystem\Project;
 use App\Entity\Parts\MeasurementUnit;
 use App\Entity\Parts\Part;
 use App\Entity\Parts\PartLot;
@@ -108,5 +110,37 @@ final class PartTest extends TestCase
         $this->assertEqualsWithDelta(1_000_000_013.141, $part->getAmountSum(), PHP_FLOAT_EPSILON);
         $measurement_unit->setIsInteger(true);
         $this->assertEqualsWithDelta(1_000_000_013.0, $part->getAmountSum(), PHP_FLOAT_EPSILON);
+    }
+
+    public function testAmountSumsIgnoreFloatingPointNoise(): void
+    {
+        $part = new Part();
+        $part->setPartUnit((new MeasurementUnit())->setIsInteger(false));
+        foreach ([0.7, 0.1] as $amount) {
+            $part->addPartLot((new PartLot())->setAmount($amount));
+            $part->addPartLot((new PartLot())->setAmount($amount)->setExpirationDate(new \DateTimeImmutable('-1 day')));
+        }
+        $part->setMinAmount(0.8);
+
+        //0.7 + 0.1 is 0.7999999999999999 as float
+        $this->assertSame(0.8, $part->getAmountSum());
+        $this->assertSame(0.8, $part->getExpiredAmountSum());
+        $this->assertFalse($part->isNotEnoughInstock());
+    }
+
+    public function testCloneIsNoBuildPart(): void
+    {
+        $project = new Project();
+        $part = (new Part())->setBuiltProject($project);
+        $part->addProjectBomEntry(new ProjectBOMEntry());
+        (new \ReflectionProperty(Part::class, 'id'))->setValue($part, 1);
+
+        $clone = clone $part;
+
+        //A project can only have one build part
+        $this->assertNull($clone->getBuiltProject());
+        $this->assertCount(0, $clone->getProjectBomEntries());
+        $this->assertSame($project, $part->getBuiltProject());
+        $this->assertCount(1, $part->getProjectBomEntries());
     }
 }

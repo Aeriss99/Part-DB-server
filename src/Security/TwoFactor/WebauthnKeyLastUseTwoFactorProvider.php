@@ -57,6 +57,11 @@ readonly class WebauthnKeyLastUseTwoFactorProvider implements TwoFactorProviderI
     {
     }
 
+    public function needsPreparation(): bool
+    {
+        return $this->decorated->needsPreparation();
+    }
+
     public function beginAuthentication(AuthenticationContextInterface $context): bool
     {
         return $this->decorated->beginAuthentication($context);
@@ -72,8 +77,9 @@ readonly class WebauthnKeyLastUseTwoFactorProvider implements TwoFactorProviderI
         //Try to extract the used webauthn key from the code
         try {
             $webauthnKey = $this->getWebauthnKeyFromCode($authenticationCode);
-        } catch (SerializerException|WebauthnException) {
-            //The code is not a webauthn response at all (e.g. a code from an authenticator app), so it can not be valid
+        } catch (WebauthnException) {
+            //The code is not a webauthn response at all (e.g. a code from an authenticator app), so it can not be valid.
+            //The decorated provider does not catch this exception itself, so we must not pass the code on to it
             return false;
         }
 
@@ -99,9 +105,18 @@ readonly class WebauthnKeyLastUseTwoFactorProvider implements TwoFactorProviderI
         $serializer = $this->webauthnProvider->getWebauthnSerializer();
 
         //Try to load the public key credential from the code
-        $publicKeyCredential = $serializer->deserialize($authenticationCode, PublicKeyCredential::class, 'json', [
-            'json_decode_options' => JSON_THROW_ON_ERROR
-        ]);
+        try {
+            $publicKeyCredential = $serializer->deserialize($authenticationCode, PublicKeyCredential::class, 'json', [
+                'json_decode_options' => JSON_THROW_ON_ERROR
+            ]);
+        } catch (SerializerException) {
+            //The code can be anything entered by the user (e.g. a wrong backup code)
+            return null;
+        }
+
+        if (!$publicKeyCredential instanceof PublicKeyCredential) {
+            return null;
+        }
 
         //Find the credential source for the given credential id
         $publicKeyCredentialSource = $this->publicKeyCredentialSourceRepository->findOneByCredentialId($publicKeyCredential->rawId);

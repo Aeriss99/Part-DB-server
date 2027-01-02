@@ -22,6 +22,7 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
+use Symfony\Component\Validator\Constraints\NotBlank;
 use App\Entity\Attachments\Attachment;
 use App\Entity\UserSystem\ApiToken;
 use App\Entity\UserSystem\ApiTokenLevel;
@@ -40,7 +41,7 @@ use RuntimeException;
 use Scheb\TwoFactorBundle\Security\TwoFactor\Provider\Google\GoogleAuthenticatorInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
-use Symfony\Component\EventDispatcher\EventDispatcherInterface;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\Form\Extension\Core\Type\DateTimeType;
 use Symfony\Component\Form\Extension\Core\Type\EnumType;
 use Symfony\Component\Form\Extension\Core\Type\PasswordType;
@@ -55,6 +56,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Core\Validator\Constraints\UserPassword;
+use Symfony\Component\Security\Http\Attribute\IsCsrfTokenValid;
 use Symfony\Component\Validator\Constraints\Length;
 
 #[Route(path: '/user')]
@@ -75,8 +77,8 @@ class UserSettingsController extends AbstractController
     {
         $user = $this->getUser();
 
-        //When user change its settings, he should be logged  in fully.
-        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER');
+        //This is security relevant, so the user must have confirmed their identity recently
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_VERY_RECENTLY_IN_BROWSER');
 
         if (!$user instanceof User) {
             throw new RuntimeException('This controller only works only for Part-DB User objects!');
@@ -98,7 +100,83 @@ class UserSettingsController extends AbstractController
     }
 
     #[Route(path: '/u2f_delete', name: 'u2f_delete', methods: ['DELETE'])]
+    #[IsCsrfTokenValid('u2f_delete', '_token')]
     public function removeU2FToken(Request $request, EntityManagerInterface $entityManager, BackupCodeManager $backupCodeManager): RedirectResponse
+    {
+        if ($this->demo_mode) {
+            throw new RuntimeException('You can not do 2FA things in demo mode');
+        }
+
+        $user = $this->getUser();
+
+        //This is security relevant, so the user must have confirmed their identity recently
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_VERY_RECENTLY_IN_BROWSER');
+
+        if (!$user instanceof User) {
+            throw new RuntimeException('This controller only works only for Part-DB User objects!');
+        }
+
+        if ($user->isSamlUser()) {
+            throw new RuntimeException('You can not remove U2F keys from SAML users!');
+        }
+
+        //Handle U2F key removal
+        if ($request->request->has('key_id')) {
+            $key_id = $request->request->get('key_id');
+            $key_repo = $entityManager->getRepository(U2FKey::class);
+            /** @var U2FKey|null $u2f */
+            $u2f = $key_repo->find($key_id);
+            if (!$u2f instanceof U2FKey) {
+                $this->addFlash('danger', 'tfa_u2f.u2f_delete.not_existing');
+
+                return $this->redirectToRoute('user_settings');
+            }
+            //User can only delete its own U2F keys
+            if ($u2f->getUser() !== $user) {
+                $this->addFlash('danger', 'tfa_u2f.u2f_delete.access_denied');
+
+                return $this->redirectToRoute('user_settings');
+            }
+            $entityManager->remove($u2f);
+            $entityManager->flush();
+            //This must happen after the key was removed, as it is counted as active 2FA method otherwise
+            $backupCodeManager->disableBackupCodesIfUnused($user);
+            $entityManager->flush();
+            $this->addFlash('success', 'tfa.u2f.u2f_delete.success');
+            $security_event = new SecurityEvent($user);
+            $this->eventDispatcher->dispatch($security_event, SecurityEvents::U2F_REMOVED);
+        } elseif ($request->request->has('webauthn_key_id')) {
+            $key_id = $request->request->get('webauthn_key_id');
+            $key_repo = $entityManager->getRepository(WebauthnKey::class);
+            /** @var WebauthnKey|null $key */
+            $key = $key_repo->find($key_id);
+            if (!$key instanceof WebauthnKey) {
+                $this->addFlash('error', 'tfa_u2f.u2f_delete.not_existing');
+
+                return $this->redirectToRoute('user_settings');
+            }
+            //User can only delete its own U2F keys
+            if ($key->getUser() !== $user) {
+                $this->addFlash('error', 'tfa_u2f.u2f_delete.access_denied');
+
+                return $this->redirectToRoute('user_settings');
+            }
+            $entityManager->remove($key);
+            $entityManager->flush();
+            //This must happen after the key was removed, as it is counted as active 2FA method otherwise
+            $backupCodeManager->disableBackupCodesIfUnused($user);
+            $entityManager->flush();
+            $this->addFlash('success', 'tfa.u2f.u2f_delete.success');
+            $security_event = new SecurityEvent($user);
+            $this->eventDispatcher->dispatch($security_event, SecurityEvents::U2F_REMOVED);
+        }
+
+        return $this->redirectToRoute('user_settings');
+    }
+
+    #[Route(path: '/invalidate_trustedDevices', name: 'tfa_trustedDevices_invalidate', methods: ['DELETE'])]
+    #[IsCsrfTokenValid('trusted_devices_reset', '_token')]
+    public function resetTrustedDevices(EntityManagerInterface $entityManager): RedirectResponse
     {
         if ($this->demo_mode) {
             throw new RuntimeException('You can not do 2FA things in demo mode');
@@ -117,90 +195,23 @@ class UserSettingsController extends AbstractController
             throw new RuntimeException('You can not remove U2F keys from SAML users!');
         }
 
-        if ($this->isCsrfTokenValid('delete'.$user->getID(), $request->request->get('_token'))) {
-            //Handle U2F key removal
-            if ($request->request->has('key_id')) {
-                $key_id = $request->request->get('key_id');
-                $key_repo = $entityManager->getRepository(U2FKey::class);
-                /** @var U2FKey|null $u2f */
-                $u2f = $key_repo->find($key_id);
-                if (!$u2f instanceof U2FKey) {
-                    $this->addFlash('danger', 'tfa_u2f.u2f_delete.not_existing');
+        $user->invalidateTrustedDeviceTokens();
+        $entityManager->flush();
+        $this->addFlash('success', 'tfa_trustedDevice.invalidate.success');
 
-                    return $this->redirectToRoute('user_settings');
-                }
-                //User can only delete its own U2F keys
-                if ($u2f->getUser() !== $user) {
-                    $this->addFlash('danger', 'tfa_u2f.u2f_delete.access_denied');
-
-                    return $this->redirectToRoute('user_settings');
-                }
-                $backupCodeManager->disableBackupCodesIfUnused($user);
-                $entityManager->remove($u2f);
-                $entityManager->flush();
-                $this->addFlash('success', 'tfa.u2f.u2f_delete.success');
-                $security_event = new SecurityEvent($user);
-                $this->eventDispatcher->dispatch($security_event, SecurityEvents::U2F_REMOVED);
-            } elseif ($request->request->has('webauthn_key_id')) {
-                $key_id = $request->request->get('webauthn_key_id');
-                $key_repo = $entityManager->getRepository(WebauthnKey::class);
-                /** @var WebauthnKey|null $key */
-                $key = $key_repo->find($key_id);
-                if (!$key instanceof WebauthnKey) {
-                    $this->addFlash('error', 'tfa_u2f.u2f_delete.not_existing');
-
-                    return $this->redirectToRoute('user_settings');
-                }
-                //User can only delete its own U2F keys
-                if ($key->getUser() !== $user) {
-                    $this->addFlash('error', 'tfa_u2f.u2f_delete.access_denied');
-
-                    return $this->redirectToRoute('user_settings');
-                }
-                $backupCodeManager->disableBackupCodesIfUnused($user);
-                $entityManager->remove($key);
-                $entityManager->flush();
-                $this->addFlash('success', 'tfa.u2f.u2f_delete.success');
-                $security_event = new SecurityEvent($user);
-                $this->eventDispatcher->dispatch($security_event, SecurityEvents::U2F_REMOVED);
-            }
-        } else {
-            $this->addFlash('error', 'csfr_invalid');
-        }
+        $security_event = new SecurityEvent($user);
+        $this->eventDispatcher->dispatch($security_event, SecurityEvents::TRUSTED_DEVICE_RESET);
 
         return $this->redirectToRoute('user_settings');
     }
 
-    #[Route(path: '/invalidate_trustedDevices', name: 'tfa_trustedDevices_invalidate', methods: ['DELETE'])]
-    public function resetTrustedDevices(Request $request, EntityManagerInterface $entityManager): \RuntimeException|RedirectResponse
+    /**
+     * Asks the user to confirm their identity (if they have not done it recently) and returns to the user settings.
+     */
+    #[Route(path: '/confirm_identity', name: 'user_confirm_identity', methods: ['GET'])]
+    public function confirmIdentity(): RedirectResponse
     {
-        if ($this->demo_mode) {
-            throw new RuntimeException('You can not do 2FA things in demo mode');
-        }
-
-        $user = $this->getUser();
-
-        //When user change its settings, he should be logged  in fully.
-        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER');
-
-        if (!$user instanceof User) {
-            return new RuntimeException('This controller only works only for Part-DB User objects!');
-        }
-
-        if ($user->isSamlUser()) {
-            throw new RuntimeException('You can not remove U2F keys from SAML users!');
-        }
-
-        if ($this->isCsrfTokenValid('devices_reset'.$user->getID(), $request->request->get('_token'))) {
-            $user->invalidateTrustedDeviceTokens();
-            $entityManager->flush();
-            $this->addFlash('success', 'tfa_trustedDevice.invalidate.success');
-
-            $security_event = new SecurityEvent($user);
-            $this->eventDispatcher->dispatch($security_event, SecurityEvents::TRUSTED_DEVICE_RESET);
-        } else {
-            $this->addFlash('error', 'csfr_invalid');
-        }
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_RECENTLY_IN_BROWSER');
 
         return $this->redirectToRoute('user_settings');
     }
@@ -303,7 +314,7 @@ class UserSettingsController extends AbstractController
                         'autocomplete' => 'new-password',
                     ],
                 ],
-                'constraints' => [new Length(min: 6, max: 128)],
+                'constraints' => [new NotBlank(), new Length(min: 6, max: 128)],
             ])
             ->add('submit', SubmitType::class, [
                 'label' => 'save',
@@ -331,6 +342,14 @@ class UserSettingsController extends AbstractController
         $google_form = $this->createForm(TFAGoogleSettingsType::class, $user, [
             'disabled' => $this->demo_mode || $user->isSamlUser(),
         ]);
+        //Check this before the forms are handled, as they change the user
+        if ($request->request->has($google_form->getName())) {
+            //The same form is used to enable and to disable the authenticator app
+            $this->denyAccessUnlessGranted($user->isGoogleAuthenticatorEnabled() ? 'IS_AUTHENTICATED_VERY_RECENTLY_IN_BROWSER' : 'IS_AUTHENTICATED_RECENTLY_IN_BROWSER');
+        }
+        if ($request->request->has('backup_codes')) {
+            $this->denyAccessUnlessGranted('IS_AUTHENTICATED_RECENTLY_IN_BROWSER');
+        }
         $google_enabled = $user->isGoogleAuthenticatorEnabled();
         if (!$google_enabled && !$google_form->isSubmitted()) {
             $user->setGoogleAuthenticatorSecret($googleAuthenticator->generateSecret());
@@ -368,15 +387,21 @@ class UserSettingsController extends AbstractController
             'attr' => [
                 'class' => 'btn-danger',
             ],
-            'disabled' => $user->getBackupCodes() === [],
+            'disabled' => $user->getBackupCodes() === [] && !$google_enabled && !$user->isWebAuthnAuthenticatorEnabled(),
         ])->getForm();
 
         $backup_form->handleRequest($request);
         if (!$this->demo_mode && !$user->isSamlUser() && $backup_form->isSubmitted() && $backup_form->isValid()) {
+            if (!$google_enabled) {
+                //Do not save the secret, which was only generated to be shown in the form. This would enable Google Authenticator
+                $user->setGoogleAuthenticatorSecret(null);
+            }
             $backupCodeManager->regenerateBackupCodes($user);
             $em->flush();
             $this->addFlash('success', 'user.settings.2fa.backup_codes.regenerated');
             $this->eventDispatcher->dispatch($security_event, SecurityEvents::BACKUP_KEYS_RESET);
+
+            return $this->redirectToRoute('user_settings');
         }
 
         /******************************
@@ -409,8 +434,8 @@ class UserSettingsController extends AbstractController
     public function addApiToken(Request $request, EntityManagerInterface $entityManager): Response
     {
         $this->denyAccessUnlessGranted('@api.manage_tokens');
-        //When user change its settings, he should be logged  in fully.
-        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER');
+        //This is security relevant, so the user must have confirmed their identity recently
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_RECENTLY_IN_BROWSER');
 
         $token = new ApiToken();
         if (!$this->getUser() instanceof User) {
@@ -448,7 +473,7 @@ class UserSettingsController extends AbstractController
             $entityManager->persist($token);
             $entityManager->flush();
 
-            $secret = $token->getToken();
+            $secret = $token->getPlainToken();
         }
 
         return $this->render('users/api_token_create.html.twig', [
@@ -459,6 +484,7 @@ class UserSettingsController extends AbstractController
     }
 
     #[Route(path: '/api_token/delete', name: 'user_api_tokens_delete', methods: ['DELETE'])]
+    #[IsCsrfTokenValid('api_token_delete', '_token')]
     public function apiTokenRemove(Request $request, EntityManagerInterface $entityManager): Response
     {
         $this->denyAccessUnlessGranted('@api.manage_tokens');
@@ -468,11 +494,6 @@ class UserSettingsController extends AbstractController
         $user = $this->getUser();
         if (!$user instanceof User) {
             throw new RuntimeException('This controller only works only for Part-DB User objects!');
-        }
-
-        if (!$this->isCsrfTokenValid('delete'.$user->getID(), $request->request->get('_token'))) {
-            $this->addFlash('error', 'csfr_invalid');
-            return $this->redirectToRoute('user_settings');
         }
 
         //Extract the token id from the request
@@ -498,6 +519,7 @@ class UserSettingsController extends AbstractController
     }
 
     #[Route(path: '/oauth_connected_apps/revoke', name: 'user_oauth_connected_apps_revoke', methods: ['DELETE'])]
+    #[IsCsrfTokenValid('oauth_connected_app_revoke', '_token')]
     public function revokeConnectedApp(Request $request): Response
     {
         $this->denyAccessUnlessGranted('@api.manage_tokens');
@@ -507,11 +529,6 @@ class UserSettingsController extends AbstractController
         $user = $this->getUser();
         if (!$user instanceof User) {
             throw new RuntimeException('This controller only works only for Part-DB User objects!');
-        }
-
-        if (!$this->isCsrfTokenValid('delete'.$user->getID(), $request->request->get('_token'))) {
-            $this->addFlash('error', 'csfr_invalid');
-            return $this->redirectToRoute('user_settings');
         }
 
         $clientId = $request->request->getString('client_id');

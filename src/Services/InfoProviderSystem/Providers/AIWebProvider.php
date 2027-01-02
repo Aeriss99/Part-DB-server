@@ -134,8 +134,15 @@ final class AIWebProvider implements InfoProviderInterface
             }
         }
 
+        // Use pre-fetched browser HTML if the option is set and a stored page is available for this URL
+        $html = null;
+        if (($token = ($options[self::OPTION_SUBMITTED_PAGE_TOKEN] ?? '')) !== '') {
+            $html = $this->browserHtmlStorage->retrieve($token)?->html;
+        }
+
         //Check if we have a cached result for this URL, to avoid unnecessary LLM calls, which can be slow and costly.
-        $cacheKey = 'ai_web_'.hash('xxh3', $url);
+        //A submitted page can differ from an earlier version of the page, so only a result for the same content can be used
+        $cacheKey = 'ai_web_'.hash('xxh3', $url).($html !== null ? '_'.hash('xxh3', $html) : '');
 
         //If ignore cache option is set, skip cache and fetch fresh data
         if ($options[self::OPTION_NO_CACHE] ?? false) {
@@ -146,12 +153,6 @@ final class AIWebProvider implements InfoProviderInterface
         $cacheItem = $this->partInfoCache->getItem($cacheKey);
         if ($cacheItem->isHit()) {
             return $cacheItem->get();
-        }
-
-        // Use pre-fetched browser HTML if the option is set and a stored page is available for this URL
-        $html = null;
-        if (($token = ($options[self::OPTION_SUBMITTED_PAGE_TOKEN] ?? '')) !== '') {
-            $html = $this->browserHtmlStorage->retrieve($token)?->html;
         }
 
         //Otherwise fetch it ourselves.
@@ -217,7 +218,7 @@ final class AIWebProvider implements InfoProviderInterface
         $baseUrl = $crawler->getBaseHref() ?? $url;
 
         //Replace all relative links with their absolute counnterparts, to provide more context to the LLM and to ensure that any links included in the markdown are valid and can be accessed if needed.
-        $crawler->filter('a')->each(function (Crawler $node) use ($baseUrl) {
+        $crawler->filter('a')->each(function (Crawler $node) use ($baseUrl): void {
             $href = $node->attr('href');
             if ($href) {
                 $absoluteUrl = UriResolver::resolve($href, $baseUrl);
@@ -226,7 +227,7 @@ final class AIWebProvider implements InfoProviderInterface
             }
         });
 
-        $crawler->filter('img')->each(function (Crawler $node) use ($baseUrl) {
+        $crawler->filter('img')->each(function (Crawler $node) use ($baseUrl): void {
             $src = $node->attr('src');
             if ($src) {
                 $absoluteUrl = UriResolver::resolve($src, $baseUrl);

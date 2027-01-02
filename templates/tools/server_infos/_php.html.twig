@@ -6,6 +6,10 @@
         <td>{{ php_version }} (SAPI: {{ php_sapi }})</td>
     </tr>
     <tr>
+        <td>Node.js version</td>
+        <td>{% if nodejs_version %}{{ nodejs_version }}{% else %}<span class="text-muted">No Node.js available</span>{% endif %}</td>
+    </tr>
+    <tr>
         <td>Server Operating System</td>
         <td>{{ php_uname }}</td>
     </tr>
@@ -18,6 +22,12 @@
     <tr>
         <td>Opcache enabled</td>
         <td>{{ helper.boolean_badge(php_opcache_enabled) }}</td>
+    </tr>
+    <tr>
+        <td>Native deepclone extension</td>
+        <td>{{ helper.boolean_badge(php_deepclone_enabled) }}
+            {% if not php_deepclone_enabled %}<span class="text-muted">(recommended for better performance)</span>{% endif %}
+        </td>
     </tr>
     <tr>
         <td>Maximum upload size (upload_max_filesize / post_max_size)</td>

@@ -125,7 +125,7 @@ final class InfoProviderFromFileTest extends WebTestCase
             }
         };
 
-        $settingsManager = $this->createMock(SettingsManagerInterface::class);
+        $settingsManager = $this->createStub(SettingsManagerInterface::class);
         $settingsManager->method('get')->willReturn(new class {
             public function isAIPlatformEnabled(): bool
             {

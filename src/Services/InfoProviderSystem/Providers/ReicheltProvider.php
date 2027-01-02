@@ -77,14 +77,14 @@ class ReicheltProvider implements InfoProviderInterface
 
     public function searchByKeyword(string $keyword, array $options = []): array
     {
-        $response = $this->client->request('GET', sprintf($this->getBaseURL() . '/shop/search/%s', $keyword));
+        $response = $this->client->request('GET', sprintf($this->getBaseURL() . '/shop/search/%s', rawurlencode($keyword)));
         $html = $response->getContent();
 
         //Parse the HTML and return the results
         $dom = new Crawler($html);
         //Iterate over all div.al_gallery_article elements
         $results = [];
-        $dom->filter('div.al_gallery_article')->each(function (Crawler $element) use (&$results) {
+        $dom->filter('div.al_gallery_article')->each(function (Crawler $element) use (&$results): void {
 
             //Extract product id from data-product attribute
             $artId = json_decode($element->attr('data-product'), true, 2, JSON_THROW_ON_ERROR)['artid'];
@@ -150,7 +150,7 @@ class ReicheltProvider implements InfoProviderInterface
 
         //Extract datasheets
         $datasheets = [];
-        $dom->filter('div.articleDatasheet a')->each(function (Crawler $element) use (&$datasheets) {
+        $dom->filter('div.articleDatasheet a')->each(function (Crawler $element) use (&$datasheets): void {
             $datasheets[] = new FileDTO($element->attr('href'), $element->filter('span')->text());
         });
 
@@ -172,9 +172,10 @@ class ReicheltProvider implements InfoProviderInterface
             distributor_name: self::DISTRIBUTOR_NAME,
             order_number: $json[0]['article_artnr'],
             prices: array_merge(
-                [new PriceDTO(1.0, $priceString, $currency, $this->settings->includeVAT)]
+                [new PriceDTO(1.0, $priceString, $currency)]
             , $this->parseBatchPrices($dom, $currency)),
-            product_url: $productPage
+            product_url: $productPage,
+            prices_include_vat: $this->settings->includeVAT,
         );
 
         //Create part object
@@ -214,7 +215,7 @@ class ReicheltProvider implements InfoProviderInterface
     {
         //Iterate over each a.inline-block element in div.discountValue
         $prices = [];
-        $dom->filter('div.discountValue a.inline-block')->each(function (Crawler $element) use (&$prices, $currency) {
+        $dom->filter('div.discountValue a.inline-block')->each(function (Crawler $element) use (&$prices, $currency): void {
             //The minimum amount is the number in the span.block element
             $minAmountText = $element->filter('span.block')->text();
 
@@ -233,7 +234,7 @@ class ReicheltProvider implements InfoProviderInterface
             //Strip any non-numeric characters
             $priceString = preg_replace('/[^0-9.]/', '', $priceString);
 
-            $prices[] = new PriceDTO($minAmount, $priceString, $currency, $this->settings->includeVAT);
+            $prices[] = new PriceDTO($minAmount, $priceString, $currency);
         });
 
         return $prices;
@@ -244,7 +245,7 @@ class ReicheltProvider implements InfoProviderInterface
     {
         // Look for ol.breadcrumb and iterate over the li elements
         $category = '';
-        $dom->filter('ol.breadcrumb li.triangle-left')->each(function (Crawler $element) use (&$category) {
+        $dom->filter('ol.breadcrumb li.triangle-left')->each(function (Crawler $element) use (&$category): void {
             //Do not include the .breadcrumb-showmore element
             if ($element->attr('id') === 'breadcrumb-showmore') {
                 return;
@@ -264,11 +265,11 @@ class ReicheltProvider implements InfoProviderInterface
     {
         $parameters = [];
         //Iterate over each ul.articleTechnicalData which contains the specifications of each group
-        $dom->filter('ul.articleTechnicalData')->each(function (Crawler $groupElement) use (&$parameters) {
+        $dom->filter('ul.articleTechnicalData')->each(function (Crawler $groupElement) use (&$parameters): void {
             $groupName = $groupElement->filter('li.articleTechnicalHeadline')->text();
 
             //Iterate over each second li in ul.articleAttribute, which contains the specifications
-            $groupElement->filter('ul.articleAttribute li:nth-child(2n)')->each(function (Crawler $specElement) use (&$parameters, $groupName) {
+            $groupElement->filter('ul.articleAttribute li:nth-child(2n)')->each(function (Crawler $specElement) use (&$parameters, $groupName): void {
                 $parameters[] = ParameterDTO::parseValueIncludingUnit(
                     name: $specElement->previousAll()->text(),
                     value: $specElement->text(),

@@ -22,8 +22,9 @@ declare(strict_types=1);
  */
 namespace App\Command;
 
-use App\Services\Doctrine\DBInfoHelper;
+use App\Services\Doctrine\DatabaseVersionChecker;
 use App\Services\System\AppSecretChecker;
+use Doctrine\DBAL\Exception as DBALException;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -37,7 +38,7 @@ class CheckRequirementsCommand extends Command
 {
     public function __construct(protected ContainerBagInterface $params,
         private readonly AppSecretChecker $appSecretChecker,
-        private readonly DBInfoHelper $dbInfoHelper,
+        private readonly DatabaseVersionChecker $databaseVersionChecker,
     )
     {
         parent::__construct();
@@ -64,6 +65,9 @@ class CheckRequirementsCommand extends Command
         $io->title('Checking Part-DB configuration');
         $this->checkPartDBConfig($io, $only_issues);
 
+        $io->title('Checking database');
+        $this->checkDatabase($io, $only_issues);
+
         return self::SUCCESS;
 
     }
@@ -74,8 +78,8 @@ class CheckRequirementsCommand extends Command
         if ($io->isVerbose()) {
             $io->comment('Checking PHP version...');
         }
-        //We recommend PHP 8.2, but 8.2 is the minimum
-        if (PHP_VERSION_ID < 80400) {
+        //We recommend PHP 8.6+, but 8.4 is the minimum
+        if (PHP_VERSION_ID < 80600) {
             $io->warning('You are using PHP '. PHP_VERSION .'. This will work, but a newer version is recommended.');
         } elseif (!$only_issues) {
             $io->success('PHP version is sufficient.');
@@ -109,7 +113,7 @@ class CheckRequirementsCommand extends Command
         }
         if ($opcache_enabled && (ini_get('opcache.memory_consumption') < 256 || ini_get('opcache.max_accelerated_files') < 20000)) {
             $io->warning('Opcache configuration can be improved. See https://symfony.com/doc/current/performance.html for more info.');
-        } elseif (!$only_issues) {
+        } elseif ($opcache_enabled && !$only_issues) {
             $io->success('Opcache configuration is already performance optimized.');
         }
 
@@ -121,6 +125,30 @@ class CheckRequirementsCommand extends Command
             $io->warning('max_input_vars is set to '. ini_get('max_input_vars') .'. This can cause problems with large forms. Set max_input_vars to at least 5000 in your php.ini.');
         } elseif (!$only_issues) {
             $io->success('max_input_vars is set to a sufficient value.');
+        }
+    }
+
+    protected function checkDatabase(SymfonyStyle $io, bool $only_issues = false): void
+    {
+        if ($io->isVerbose()) {
+            $io->comment('Checking version of the database server...');
+        }
+
+        try {
+            $problem = $this->databaseVersionChecker->getProblem();
+            $warning = $this->databaseVersionChecker->getWarning();
+        } catch (DBALException $exception) {
+            //The database might not be configured yet, when this command is executed during the installation
+            $io->warning('Could not connect to the database to check its version: '.$exception->getMessage());
+            return;
+        }
+
+        if ($problem !== null) {
+            $io->error($problem);
+        } elseif ($warning !== null) {
+            $io->warning($warning);
+        } elseif (!$only_issues) {
+            $io->success('The version of the database server is supported.');
         }
     }
 
@@ -146,19 +174,15 @@ class CheckRequirementsCommand extends Command
             $io->success('APP_SECRET has been changed from the default value.');
         }
 
-        //Check if SQLite foreign key enforcement is enabled, if SQLite is used
+        //Check that not multiple single sign-on methods are enabled
         if ($io->isVerbose()) {
-            $io->comment('Checking SQLite foreign key enforcement...');
+            $io->comment('Checking single sign-on configuration...');
         }
-        if ($this->dbInfoHelper->getDatabaseType() === 'sqlite') {
-            if (!$this->params->get('partdb.db.sqlite_enforce_foreign_keys')) {
-                $io->warning('You are using SQLite without foreign key enforcement enabled. This is fine, but enabling it (DATABASE_SQLITE_ENFORCE_FOREIGN_KEYS=1) is recommended to prevent inconsistent data. '
-                    .'Run "php bin/console partdb:database:check-sqlite-foreign-keys" first to check whether your existing data is already consistent enough to enable it.');
-            } elseif (!$only_issues) {
-                $io->success('SQLite foreign key enforcement is enabled.');
-            }
+        if ($this->params->get('partdb.saml.enabled') && $this->params->get('partdb.oidc.enabled')) {
+            $io->error('SAML_ENABLED and OIDC_ENABLED can not be used at the same time, so no login via SSO is possible. Set one of them to 0.');
+        } elseif (!$only_issues) {
+            $io->success('At most one single sign-on method is enabled.');
         }
-
     }
 
     protected function checkPHPExtensions(SymfonyStyle $io, bool $only_issues = false): void
@@ -199,6 +223,13 @@ class CheckRequirementsCommand extends Command
             $io->warning('curl extension is not installed. Install curl extension for better performance');
         } elseif (!$only_issues) {
             $io->success('PHP extension curl is installed.');
+        }
+
+        //The symfony/polyfill-deepclone package does not register an extension, so this only detects the native one
+        if (!in_array('deepclone', $extensions, true)) {
+            $io->warning('deepclone extension is not installed. This will work, but it is recommended to install it for better performance (see https://github.com/symfony/php-ext-deepclone).');
+        } elseif (!$only_issues) {
+            $io->success('PHP extension deepclone is installed.');
         }
 
         $gd_installed = in_array('gd', $extensions, true);

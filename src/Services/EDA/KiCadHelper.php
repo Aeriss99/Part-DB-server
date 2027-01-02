@@ -24,9 +24,20 @@ declare(strict_types=1);
 namespace App\Services\EDA;
 
 use App\Entity\Attachments\Attachment;
+use App\Entity\Attachments\AttachmentType;
+use App\Entity\Attachments\PartAttachment;
+use App\Entity\Parameters\PartParameter;
 use App\Entity\Parts\Category;
 use App\Entity\Parts\Footprint;
+use App\Entity\Parts\Manufacturer;
+use App\Entity\Parts\MeasurementUnit;
 use App\Entity\Parts\Part;
+use App\Entity\Parts\PartCustomState;
+use App\Entity\Parts\PartLot;
+use App\Entity\Parts\StorageLocation;
+use App\Entity\Parts\Supplier;
+use App\Entity\Parts\Tag;
+use App\Entity\PriceInformations\Orderdetail;
 use App\Services\Cache\ElementCacheTagGenerator;
 use App\Services\EntityURLGenerator;
 use App\Services\Trees\NodesListBuilder;
@@ -40,6 +51,42 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 
 final readonly class KiCadHelper
 {
+    /** @var array<class-string> All entity types that are read by getKiCADPart(), or that can change the visibility of a part */
+    private const PART_DEPENDENCIES = [
+        Category::class,
+        Part::class,
+        Footprint::class,
+        PartLot::class,
+        StorageLocation::class,
+        Orderdetail::class,
+        Supplier::class,
+        Manufacturer::class,
+        PartParameter::class,
+        PartAttachment::class,
+        AttachmentType::class,
+        MeasurementUnit::class,
+        PartCustomState::class,
+        Tag::class,
+    ];
+
+    /** @var string[] Fields with a special meaning in KiCad, which compares their names case-insensitively */
+    private const KICAD_FIELDS = ['footprint', 'reference', 'value', 'keywords', 'datasheet', 'description'];
+
+    /** @var string[] Lowercase texts in the name of an attachment (or its type), which identify it as datasheet */
+    private const DATASHEET_NAMES = [
+        'datasheet', 'data sheet',
+        'datenblatt', 'datenblätter', //German
+        'fiche technique', 'fiches techniques', //French
+        'hoja de datos', 'hojas de datos', //Spanish
+        'scheda tecnica', 'schede tecniche', //Italian
+        'datablad', //Danish, Dutch and Swedish
+        'karta katalogowa', 'karty katalogowe', //Polish
+        'katalogový list', 'katalogové listy', //Czech
+        'adatlap', //Hungarian
+        'даташит', 'техническое описание', //Russian
+        'データシート', //Japanese
+        '数据手册', '数据表', '规格书', //Chinese
+    ];
 
     /** @var int The maximum level of the shown categories. 0 Means only the top level categories are shown. -1 means only a single one containing */
     private int $category_depth;
@@ -78,6 +125,9 @@ final readonly class KiCadHelper
             //Invalidate the cache on part changes (as the visibility depends on parts, and the parts can change)
             $secure_class_name = $this->tagGenerator->getElementTypeCacheTag(Part::class);
             $item->tag($secure_class_name);
+
+            //The visibility of parts can also change based on their footprint
+            $item->tag($this->tagGenerator->getElementTypeCacheTag(Footprint::class));
 
             //If the category depth is smaller than 0, create only one dummy category
             if ($this->category_depth < 0) {
@@ -139,24 +189,21 @@ final readonly class KiCadHelper
 
     /**
      * Returns an array of objects containing all parts for the given category in the format required by KiCAD.
-     * The result is cached for performance and invalidated on category or part changes.
+     * The result is cached for performance and invalidated on changes of all elements it depends on.
      * @param  Category|null  $category
      * @return array
      */
     public function getCategoryParts(?Category $category): array
     {
         // Settings fingerprint keeps cached responses from surviving settings changes
-        // (tag-based invalidation only fires on part/category/footprint edits)
+        // (tag-based invalidation only fires on changes of entities)
         $cacheKey = 'kicad_category_parts_'.($category?->getID() ?? 0) . '_' . $this->category_depth
-            . '_' . $this->edaSettingsFingerprint();
+            . '_' . $this->edaSettingsFingerprint()
+            //The parts contain absolute URLs, which depend on the address (and locale) used for the request
+            . '_' . hash('xxh3', $this->urlGenerator->generate('part_info', ['id' => 0], UrlGeneratorInterface::ABSOLUTE_URL));
         return $this->kicadCache->get($cacheKey,
             function (ItemInterface $item) use ($category) {
-                $item->tag([
-                    $this->tagGenerator->getElementTypeCacheTag(Category::class),
-                    $this->tagGenerator->getElementTypeCacheTag(Part::class),
-                    //Visibility can change based on the footprint
-                    $this->tagGenerator->getElementTypeCacheTag(Footprint::class)
-                ]);
+                $item->tag(array_map($this->tagGenerator->getElementTypeCacheTag(...), self::PART_DEPENDENCIES));
 
                 if ($this->category_depth >= 0) {
                     //Ensure that the category is set
@@ -178,17 +225,15 @@ final readonly class KiCadHelper
                 }
 
                 $this->preloadPartCollections($parts);
+                $parts = array_filter($parts, $this->shouldPartBeVisible(...));
+                $names = $this->getUniqueNames($parts);
 
                 $result = [];
                 //Shared across all parts of this request, so the reference prefix of a category
                 //(and its ancestors) only has to be resolved once, no matter how many parts use it.
                 $categoryPrefixCache = [];
+                $nextExpiration = null;
                 foreach ($parts as $part) {
-                    //If the part is invisible, then skip it
-                    if (!$this->shouldPartBeVisible($part)) {
-                        continue;
-                    }
-
                     /*
                      * Despite the documentation, the KiCAD API can handle the full part details at this point already
                      * This prevents the need for a second request to get the part details, which would require hundreds
@@ -198,7 +243,18 @@ final readonly class KiCadHelper
                      * This might increase the KiCAD API response size for a category, but overall perfomance boost is
                      * massive
                     */
-                    $result[] = $this->getKiCADPart($part, $categoryPrefixCache);
+                    $result[] = $this->getKiCADPart($part, $categoryPrefixCache, $names[$part->getID()]);
+
+                    foreach ($part->getPartLots() as $lot) {
+                        if ($lot->isExpired() === false && ($nextExpiration === null || $lot->getExpirationDate() < $nextExpiration)) {
+                            $nextExpiration = $lot->getExpirationDate();
+                        }
+                    }
+                }
+
+                //The stock changes without any change of an entity, when a lot expires
+                if ($nextExpiration !== null) {
+                    $item->expiresAt($nextExpiration);
                 }
 
                 return $result;
@@ -249,11 +305,83 @@ final readonly class KiCadHelper
         }
     }
 
-    public function getKiCADPart(Part $part, array &$categoryPrefixCache = []): array
+    /**
+     * KiCad identifies the parts of the library only by their name, so of multiple parts with the same name only one would
+     * be usable. The oldest visible part keeps its name, and the ID is appended to the names of all others.
+     * @param  Part[]  $parts
+     * @return array<int, string> The names for KiCad, with the ID of the part as key
+     */
+    private function getUniqueNames(array $parts): array
     {
+        $names = [];
+        foreach ($parts as $part) {
+            $names[$part->getID()] = $part->getName();
+        }
+
+        //Find all names which are used by multiple parts, independent of their category. Most names are unique, so
+        //only the parts with duplicate names have to be loaded completely.
+        $idsByName = [];
+        foreach (array_chunk(array_unique($names), 1000) as $chunk) {
+            $rows = $this->em->createQuery('SELECT p.id, p.name FROM '.Part::class.' p WHERE p.name IN (:names) ORDER BY p.id ASC')
+                ->setParameter('names', $chunk)
+                ->getArrayResult();
+            foreach ($rows as $row) {
+                $idsByName[$row['name']][] = $row['id'];
+            }
+        }
+        $duplicateIds = array_merge([], ...array_values(array_filter($idsByName, static fn (array $ids): bool => count($ids) > 1)));
+
+        //Parts which are not shown in KiCad do not need a name there
+        $owners = [];
+        foreach (array_chunk($duplicateIds, 1000) as $chunk) {
+            $duplicates = $this->em->createQuery('SELECT p, c, f FROM '.Part::class.' p LEFT JOIN p.category c LEFT JOIN p.footprint f WHERE p.id IN (:ids)')
+                ->setParameter('ids', $chunk)
+                ->getResult();
+            foreach ($duplicates as $duplicate) {
+                if ($this->shouldPartBeVisible($duplicate)) {
+                    $name = $duplicate->getName();
+                    $owners[$name] = min($owners[$name] ?? PHP_INT_MAX, $duplicate->getID());
+                }
+            }
+        }
+
+        $renamed = [];
+        foreach ($names as $id => $name) {
+            if (($owners[$name] ?? $id) !== $id) {
+                $renamed[$id] = sprintf('%s (#%d)', $name, $id);
+            }
+        }
+
+        //A generated name could also be the real name of another part, which would make two parts unusable again
+        $taken = [];
+        foreach (array_chunk(array_unique($renamed), 1000) as $chunk) {
+            foreach ($this->em->createQuery('SELECT p.name FROM '.Part::class.' p WHERE p.name IN (:names)')
+                         ->setParameter('names', $chunk)->getSingleColumnResult() as $name) {
+                $taken[$name] = true;
+            }
+        }
+        foreach ($renamed as $id => $name) {
+            for ($i = 2; isset($taken[$name]); ++$i) {
+                $name = sprintf('%s (#%d) %d', $names[$id], $id, $i);
+            }
+            $names[$id] = $name;
+        }
+
+        return $names;
+    }
+
+    /**
+     * Returns the data of the given part in the format required by KiCad.
+     * @param  string|null  $uniqueName  The name of the part in KiCad. If null, it is determined automatically.
+     */
+    public function getKiCADPart(Part $part, array &$categoryPrefixCache = [], ?string $uniqueName = null): array
+    {
+        //Parts which are not saved yet have no ID, which could be appended
+        $uniqueName ??= $part->getID() === null ? $part->getName() : $this->getUniqueNames([$part])[$part->getID()];
+
         $result = [
             'id' => (string)$part->getId(),
-            'name' => $part->getName(),
+            'name' => $uniqueName,
             "symbolIdStr" => $part->getEdaInfo()->getKicadSymbol() ?? $part->getCategory()?->getEdaInfo()->getKicadSymbol() ?? "",
             "exclude_from_bom" => $this->boolToKicadBool($part->getEdaInfo()->getExcludeFromBom() ?? $part->getCategory()?->getEdaInfo()->getExcludeFromBom() ?? false),
             "exclude_from_board" => $this->boolToKicadBool($part->getEdaInfo()->getExcludeFromBoard() ?? $part->getCategory()?->getEdaInfo()->getExcludeFromBoard() ?? false),
@@ -351,6 +479,7 @@ final readonly class KiCadHelper
             }
 
             $supplierCounts = [];
+            $kicostFieldsFromObsolete = [];
             foreach ($allOrderdetails as $orderdetail) {
                 if ($orderdetail->getSupplier() !== null && $orderdetail->getSupplierPartNr() !== '') {
                     // When explicit flags exist, filter by resolved visibility
@@ -375,10 +504,16 @@ final readonly class KiCadHelper
                         $result["fields"][$fieldName] = $this->createField($orderdetail->getSupplierPartNr());
                     }
 
-                    //Also add a KiCost-compatible field (supplier_name# = SPN)
+                    //Also add a KiCost-compatible field (supplier_name# = SPN). There can be only one per supplier, so use the
+                    //first one, which is not obsolete (if possible)
                     if ($this->kiCadEDASettings->exportKicostFields) {
                         $kicostFieldName = mb_strtolower($orderdetail->getSupplier()->getName()) . '#';
-                        $result["fields"][$kicostFieldName] = $this->createField($orderdetail->getSupplierPartNr());
+                        $obsolete = $orderdetail->getObsolete();
+                        if (!isset($kicostFieldsFromObsolete[$kicostFieldName])
+                            || ($kicostFieldsFromObsolete[$kicostFieldName] && !$obsolete)) {
+                            $kicostFieldsFromObsolete[$kicostFieldName] = $obsolete;
+                            $result["fields"][$kicostFieldName] = $this->createField($orderdetail->getSupplierPartNr());
+                        }
                     }
                 }
             }
@@ -409,7 +544,9 @@ final readonly class KiCadHelper
             if ($paramVisibility && $parameter->getName() !== '') {
                 $fieldName = $parameter->getName();
                 //Don't overwrite hardcoded fields
-                if (!isset($result['fields'][$fieldName])) {
+                $kicadName = mb_strtolower($fieldName);
+                $isKicadField = in_array($kicadName, self::KICAD_FIELDS, true) && isset($result['fields'][$kicadName]);
+                if (!$isKicadField && !isset($result['fields'][$fieldName])) {
                     //Whether the field should be visible in the schematic symbol (explicit, or system default when null)
                     $symbolVisibility = $parameter->isEdaSymbolVisibility() ?? $this->kiCadEDASettings->defaultParameterSymbolVisibility;
                     $result['fields'][$fieldName] = $this->createField($parameter->getFormattedValue(), $symbolVisibility);
@@ -625,15 +762,9 @@ final readonly class KiCadHelper
         $firstPdf = null;
 
         foreach ($part->getAttachments() as $attachment) {
-            //Check if the attachment type name contains "datasheet"
-            $typeName = $attachment->getAttachmentType()?->getName() ?? '';
-            if (str_contains(mb_strtolower($typeName), 'datasheet')) {
-                return $this->getAttachmentUrl($attachment);
-            }
-
-            //Check if the attachment name contains "datasheet"
-            $name = mb_strtolower($attachment->getName());
-            if (str_contains($name, 'datasheet') || str_contains($name, 'data sheet')) {
+            //Check if the name of the attachment or its type contains "datasheet"
+            $names = mb_strtolower(($attachment->getAttachmentType()?->getName() ?? ''))."\n".mb_strtolower($attachment->getName());
+            if (array_any(self::DATASHEET_NAMES, static fn (string $name): bool => str_contains($names, $name))) {
                 return $this->getAttachmentUrl($attachment);
             }
 

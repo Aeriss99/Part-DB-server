@@ -52,6 +52,7 @@ use Symfony\Component\Form\FormInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsCsrfTokenValid;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 use function Symfony\Component\Translation\t;
@@ -85,9 +86,12 @@ class PartListsController extends AbstractController
     }
 
     #[Route(path: '/table/action', name: 'table_action', methods: ['POST'])]
+    #[IsCsrfTokenValid('table_action', '_token')]
     public function tableAction(Request $request, PartsTableActionHandler $actionHandler): Response
     {
-        $this->denyAccessUnlessGranted('@parts.edit');
+        //Actions like exporting or generating labels only need read access. The permissions for all other actions are checked
+        //by the action handler, or by the page the user is redirected to.
+        $this->denyAccessUnlessGranted('@parts.read');
 
         $redirect = $request->request->get('redirect_back');
         $ids = $request->request->get('ids');
@@ -95,25 +99,23 @@ class PartListsController extends AbstractController
         $target = $request->request->get('target');
         $redirectResponse = null;
 
-        if (!$this->isCsrfTokenValid('table_action', $request->request->get('_token'))) {
-            $this->addFlash('error', 'csfr_invalid');
+        $parts = null !== $ids ? $actionHandler->idStringToArray($ids) : [];
 
-            return $this->safeRedirect($redirect, 'parts_show_all');
-        }
-
-        if (null === $action || null === $ids) {
+        if (null === $action || [] === $parts) {
             $this->addFlash('error', 'part.table.actions.no_params_given');
         } else {
             $errors = [];
 
-            $parts = $actionHandler->idStringToArray($ids);
             $redirectResponse = $actionHandler->handleAction($action, $parts, $target ? (int) $target : null, $redirect, $errors);
 
             //Save changes
             $this->entityManager->flush();
 
             if (count($errors) === 0) {
-                $this->addFlash('success', 'part.table.actions.success');
+                //If the user is redirected to another page, nothing was done yet
+                if ($redirectResponse === null) {
+                    $this->addFlash('success', 'part.table.actions.success');
+                }
             } else {
                 $this->addFlash('error', t('part.table.actions.error', ['%count%' => count($errors)]));
                 //Create a flash message for each error
@@ -198,7 +200,7 @@ class PartListsController extends AbstractController
                 try {
                     return $table->getResponse();
                 } catch (DriverException $driverException) {
-                    if ($driverException->getCode() === 1139) {
+                    if (InvalidRegexException::isRegexError($driverException)) {
                         //Convert the driver exception to InvalidRegexException so it has the same hanlder as for SQLite
                         throw InvalidRegexException::fromDriverException($driverException);
                     } else {
@@ -249,7 +251,7 @@ class PartListsController extends AbstractController
 
         return $this->showListWithFilter($request,
             'parts/lists/custom_view_list.html.twig',
-            function (PartFilter $filter) use ($view, $report, $replaced) {
+            function (PartFilter $filter) use ($view, $report, $replaced): void {
                 if ($replaced) {
                     return;
                 }
@@ -278,9 +280,9 @@ class PartListsController extends AbstractController
 
         return $this->showListWithFilter($request,
             'parts/lists/category_list.html.twig',
-            function (PartFilter $filter) use ($category) {
+            function (PartFilter $filter) use ($category): void {
                 $filter->category->setOperator($this->getFilterOperator())->setValue($category);
-            }, function (FormInterface $filterForm) {
+            }, function (FormInterface $filterForm): void {
                 $this->disableFormFieldAfterCreation($filterForm->get('category')->get('value'));
             }, [
                 'entity' => $category,
@@ -296,9 +298,9 @@ class PartListsController extends AbstractController
 
         return $this->showListWithFilter($request,
             'parts/lists/footprint_list.html.twig',
-            function (PartFilter $filter) use ($footprint) {
+            function (PartFilter $filter) use ($footprint): void {
                 $filter->footprint->setOperator($this->getFilterOperator())->setValue($footprint);
-            }, function (FormInterface $filterForm) {
+            }, function (FormInterface $filterForm): void {
                 $this->disableFormFieldAfterCreation($filterForm->get('footprint')->get('value'));
             }, [
                 'entity' => $footprint,
@@ -314,9 +316,9 @@ class PartListsController extends AbstractController
 
         return $this->showListWithFilter($request,
             'parts/lists/manufacturer_list.html.twig',
-            function (PartFilter $filter) use ($manufacturer) {
+            function (PartFilter $filter) use ($manufacturer): void {
                 $filter->manufacturer->setOperator($this->getFilterOperator())->setValue($manufacturer);
-            }, function (FormInterface $filterForm) {
+            }, function (FormInterface $filterForm): void {
                 $this->disableFormFieldAfterCreation($filterForm->get('manufacturer')->get('value'));
             }, [
                 'entity' => $manufacturer,
@@ -332,9 +334,9 @@ class PartListsController extends AbstractController
 
         return $this->showListWithFilter($request,
             'parts/lists/store_location_list.html.twig',
-            function (PartFilter $filter) use ($storelocation) {
+            function (PartFilter $filter) use ($storelocation): void {
                 $filter->storelocation->setOperator($this->getFilterOperator())->setValue($storelocation);
-            }, function (FormInterface $filterForm) {
+            }, function (FormInterface $filterForm): void {
                 $this->disableFormFieldAfterCreation($filterForm->get('storelocation')->get('value'));
             }, [
                 'entity' => $storelocation,
@@ -350,9 +352,9 @@ class PartListsController extends AbstractController
 
         return $this->showListWithFilter($request,
             'parts/lists/supplier_list.html.twig',
-            function (PartFilter $filter) use ($supplier) {
+            function (PartFilter $filter) use ($supplier): void {
                 $filter->supplier->setOperator($this->getFilterOperator())->setValue($supplier);
-            }, function (FormInterface $filterForm) {
+            }, function (FormInterface $filterForm): void {
                 $this->disableFormFieldAfterCreation($filterForm->get('supplier')->get('value'));
             }, [
                 'entity' => $supplier,
@@ -390,9 +392,9 @@ class PartListsController extends AbstractController
 
         return $this->showListWithFilter($request,
             'parts/lists/tags_list.html.twig',
-            function (PartFilter $filter) use ($names) {
+            function (PartFilter $filter) use ($names): void {
                 $filter->tags->setOperator('ANY')->setValue(implode(Tag::SEPARATOR, $names));
-            }, function (FormInterface $filterForm) {
+            }, function (FormInterface $filterForm): void {
                 $this->disableFormFieldAfterCreation($filterForm->get('tags')->get('value'));
             }, [
                 'tag' => $name,

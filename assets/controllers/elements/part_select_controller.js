@@ -6,6 +6,7 @@ import TomSelect from "tom-select";
 import {marked} from "marked";
 import {sanitizeUserHtml} from "../../helpers/sanitize_html";
 import TomSelect_form_reset_handler from '../../tomselect/form_reset_handler/form_reset_handler'
+import { encodeQueryForPath } from "../../js/lib/typeahead.js";
 
 TomSelect.define('form_reset_handler', TomSelect_form_reset_handler)
 
@@ -101,7 +102,8 @@ export default class extends Controller {
             const base_url = this.element.dataset.autocomplete;
             settings.valueField = "id";
             settings.load = (query, callback) => {
-                const url = base_url.replace('__QUERY__', encodeURIComponent(query));
+                //Slashes stay unencoded, as webservers like Apache reject encoded ones in the path
+                const url = base_url.replace('__QUERY__', encodeQueryForPath(query));
 
                 //Only share results for short search terms, longer ones are too specific to be reused
                 const request = query.length <= MAX_CACHED_QUERY_LENGTH

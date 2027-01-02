@@ -26,7 +26,9 @@ use Symfony\Bundle\SecurityBundle\Security;
 use App\Entity\UserSystem\Group;
 use App\Entity\UserSystem\User;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
@@ -47,7 +49,9 @@ final class PasswordChangeNeededSubscriber implements EventSubscriberInterface
         '2fa_login',
         '2fa_login_check',
         'user_settings',
-        'club_base_register_u2f',
+        //A security key can be used as 2FA method, so it must be possible to register one
+        'webauthn_register',
+        'webauthn_register_options',
         'logout',
     ];
 
@@ -77,13 +81,22 @@ final class PasswordChangeNeededSubscriber implements EventSubscriberInterface
             return;
         }
 
+        //The password and the 2FA methods of SAML users are managed by the identity provider, they can not change them here
+        if ($user->isSamlUser()) {
+            return;
+        }
+
         //If the user is impersonated, we don't need to redirect him
         if ($this->security->isGranted('IS_IMPERSONATOR')) {
             return;
         }
 
+        //Requests authenticated by an API token must not use the session
+        $stateless = $this->security->getFirewallConfig($request)?->isStateless() === true;
+        $tfa_redirect_needed = $stateless ? self::isTFAMissing($user) : self::TFARedirectNeeded($user, $request);
+
         //Abort if we dont need to redirect the user.
-        if (!$user->isNeedPwChange() && !self::TFARedirectNeeded($user, $request)) {
+        if (!$user->isNeedPwChange() && !$tfa_redirect_needed) {
             return;
         }
 
@@ -101,6 +114,12 @@ final class PasswordChangeNeededSubscriber implements EventSubscriberInterface
             return;
         }
 
+        //The settings page can not be opened with an API token, so a redirect to it would be useless for API clients
+        if ($stateless) {
+            $event->setResponse($this->createErrorResponse($user->isNeedPwChange(), $tfa_redirect_needed));
+            return;
+        }
+
         /** @var Session $session */
         $session = $request->getSession();
         $flashBag = $session->getFlashBag();
@@ -110,11 +129,32 @@ final class PasswordChangeNeededSubscriber implements EventSubscriberInterface
             $flashBag->add('warning', 'user.pw_change_needed.flash');
         }
 
-        if (self::TFARedirectNeeded($user, $request)) {
+        if ($tfa_redirect_needed) {
             $flashBag->add('warning', 'user.2fa_needed.flash');
         }
 
         $event->setResponse($this->httpUtils->createRedirectResponse($request, static::REDIRECT_TARGET));
+    }
+
+    /**
+     * Creates the response for requests authenticated by an API token (in the RFC 7807 format, like the other API errors).
+     */
+    private function createErrorResponse(bool $pw_change_needed, bool $tfa_needed): JsonResponse
+    {
+        $details = [];
+        if ($pw_change_needed) {
+            $details[] = 'The password of the user has to be changed.';
+        }
+        if ($tfa_needed) {
+            $details[] = 'The group of the user requires two-factor authentication, but the user has not set it up yet.';
+        }
+        $details[] = 'Log in to Part-DB in a browser to do this. Afterwards the API can be used again.';
+
+        return new JsonResponse([
+            'title' => 'User action required',
+            'status' => Response::HTTP_FORBIDDEN,
+            'detail' => implode(' ', $details),
+        ], Response::HTTP_FORBIDDEN, ['Content-Type' => 'application/problem+json']);
     }
 
     /**
@@ -140,9 +180,7 @@ final class PasswordChangeNeededSubscriber implements EventSubscriberInterface
 
         //Otherwise we check the user again
 
-        $tfa_enabled = $user->isWebAuthnAuthenticatorEnabled() || $user->isGoogleAuthenticatorEnabled();
-
-        $result = $user->getGroup() instanceof Group && $user->getGroup()->isEnforce2FA() && !$tfa_enabled;
+        $result = self::isTFAMissing($user);
 
         //If no redirect is needed, we set the last check time to now
         if (!$result) {
@@ -150,6 +188,16 @@ final class PasswordChangeNeededSubscriber implements EventSubscriberInterface
         }
 
         return $result;
+    }
+
+    /**
+     * Check if the group of the user enforces 2FA, but the user has no 2FA method set up.
+     */
+    private static function isTFAMissing(User $user): bool
+    {
+        $tfa_enabled = $user->isWebAuthnAuthenticatorEnabled() || $user->isGoogleAuthenticatorEnabled();
+
+        return $user->getGroup() instanceof Group && $user->getGroup()->isEnforce2FA() && !$tfa_enabled;
     }
 
     public static function getSubscribedEvents(): array

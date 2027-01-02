@@ -38,8 +38,6 @@ use Symfony\Component\Security\Core\User\UserInterface;
  */
 final class UserRepository extends NamedDBElementRepository implements PasswordUpgraderInterface
 {
-    protected ?User $anonymous_user = null;
-
     /**
      * Returns the anonymous user.
      * The result is cached, so the database is only called once, after the anonymous user was found.
@@ -47,13 +45,9 @@ final class UserRepository extends NamedDBElementRepository implements PasswordU
      */
     public function getAnonymousUser(): ?User
     {
-        if (!$this->anonymous_user instanceof User) {
-            $this->anonymous_user = $this->findOneBy([
-                'id' => User::ID_ANONYMOUS,
-            ]);
-        }
-
-        return $this->anonymous_user;
+        //find() already returns the loaded user without a new query. Do not store it in this repository: the repository
+        //outlives the request in worker mode, so changed permissions of the anonymous user would not be noticed.
+        return $this->find(User::ID_ANONYMOUS);
     }
 
     /**
@@ -81,7 +75,7 @@ final class UserRepository extends NamedDBElementRepository implements PasswordU
     }
 
     /**
-     * Find a user by its name or its email. Useful for login or password reset purposes.
+     * Find a user by its name or its email (if only one user has this email). Useful for login or password reset purposes.
      *
      * @param string $name_or_password The username or the email of the user that should be found
      *
@@ -93,19 +87,15 @@ final class UserRepository extends NamedDBElementRepository implements PasswordU
             return null;
         }
 
-        $qb = $this->createQueryBuilder('u');
-        $qb->select('u')
-            ->where('u.name = (:name)')
-            ->orWhere('u.email = (:email)');
-
-        $qb->setParameter('email', $name_or_password);
-        $qb->setParameter('name', $name_or_password);
-
-        try {
-            return $qb->getQuery()->getOneOrNullResult();
-        } catch (NonUniqueResultException) {
-            return null;
+        //The name is unique, so it must work even if other users have the same email
+        $user = $this->findByUsername($name_or_password);
+        if ($user !== null) {
+            return $user;
         }
+
+        $users = $this->findBy(['email' => $name_or_password], limit: 2);
+
+        return count($users) === 1 ? $users[0] : null;
     }
 
     public function upgradePassword(UserInterface|PasswordAuthenticatedUserInterface $user, string $newHashedPassword): void

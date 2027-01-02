@@ -34,7 +34,7 @@ class ElementEditedLogEntry extends AbstractLogEntry implements TimeTravelInterf
 {
     use LogWithEventUndoTrait;
 
-    protected string $typeString = 'element_edited';
+    public const string TYPE = 'element_edited';
 
     public function __construct(AbstractDBElement $changed_element)
     {
@@ -50,6 +50,15 @@ class ElementEditedLogEntry extends AbstractLogEntry implements TimeTravelInterf
     public function hasChangedFieldsInfo(): bool
     {
         return isset($this->extra['f']) || $this->hasOldDataInformation();
+    }
+
+    /**
+     * Checks if it is unknown what was changed. In contrast to that, an entry with empty data tells that only fields
+     * were changed that are never logged (e.g. the password of a user).
+     */
+    public function isChangeUnknown(): bool
+    {
+        return !isset($this->extra['f']) && !isset($this->extra['d']);
     }
 
     /**
@@ -110,6 +119,18 @@ class ElementEditedLogEntry extends AbstractLogEntry implements TimeTravelInterf
     public function setNewData(array $new_data): self
     {
         $this->extra['n'] = $new_data;
+
+        return $this;
+    }
+
+    public function isOldDataComplete(): bool
+    {
+        return isset($this->extra['k']);
+    }
+
+    public function markOldDataComplete(): static
+    {
+        $this->extra['k'] = true;
 
         return $this;
     }

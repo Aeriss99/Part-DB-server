@@ -56,8 +56,6 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
-use Symfony\Component\Security\Csrf\CsrfToken;
-use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Symfony\Component\Serializer\Exception\UnexpectedValueException;
 use Symfony\Component\Validator\ConstraintViolationInterface;
 use Symfony\Contracts\Cache\ItemInterface;
@@ -79,7 +77,6 @@ final readonly class AdminPageHandler
         private FormFactoryInterface $formFactory,
         private Environment $twig,
         private AuthorizationCheckerInterface $authChecker,
-        private CsrfTokenManagerInterface $csrfTokenManager,
         private UrlGeneratorInterface $urlGenerator,
         private AttachmentSubmitHandler $attachmentSubmitHandler,
         private EventCommentHelper $commentHelper,
@@ -194,6 +191,9 @@ final readonly class AdminPageHandler
 
         $repo = $this->em->getRepository($entityClass);
 
+        //The extension can add errors to the form, so it must be called before the form view is created
+        $extensionVars = $extension !== null ? $extension->additionalTemplateVars($entity, $form) : [];
+
         return $this->renderResponse($config->getTemplatePath(), array_merge(
             [
                 'entity' => $entity,
@@ -206,7 +206,7 @@ final readonly class AdminPageHandler
                 'showParameters' => $config->showParametersTab(),
                 'showAttachments' => $config->hasAttachments(),
             ],
-            $extension !== null ? $extension->additionalTemplateVars($entity, $form) : []
+            $extensionVars
         ));
     }
 
@@ -226,6 +226,9 @@ final readonly class AdminPageHandler
         $cloneSource = $cloneId !== null ? $this->fetchEntity($entityClass, $cloneId) : null;
         /** @var AbstractNamedDBElement $newEntity */
         $newEntity = $cloneSource !== null ? clone $cloneSource : new $entityClass();
+        if ($cloneSource !== null) {
+            $extension?->onClone($newEntity);
+        }
         $config = $this->registry->getConfig($entityClass);
 
         $this->denyAccess('read', $newEntity);
@@ -336,7 +339,7 @@ final readonly class AdminPageHandler
             $this->em->flush();
 
             if (count($results) > 0) {
-                $this->flash('success', t('entity.mass_creation_flash', ['%COUNT%' => $created]));
+                $this->flash('success', $this->translator->trans('entity.mass_creation_flash', ['%COUNT%' => $created]));
             }
             if (count($errors) > 0) {
                 $massCreationForm = $this->formFactory->create(MassCreationForm::class, ['entity_class' => $entityClass]);
@@ -344,6 +347,9 @@ final readonly class AdminPageHandler
         }
 
         $repo = $this->em->getRepository($entityClass);
+
+        //The extension can add errors to the form, so it must be called before the form view is created
+        $extensionVars = $extension !== null ? $extension->additionalTemplateVars($newEntity, $form) : [];
 
         return $this->renderResponse($config->getTemplatePath(), array_merge(
             [
@@ -358,7 +364,7 @@ final readonly class AdminPageHandler
                 'entityCount' => $repo->count([]),
                 'rootEntityCount' => $repo instanceof \App\Repository\StructuralDBElementRepository ? $repo->countRootNodes() : null,
             ],
-            $extension !== null ? $extension->additionalTemplateVars($newEntity, $form) : []
+            $extensionVars
         ));
     }
 
@@ -381,20 +387,14 @@ final readonly class AdminPageHandler
         $this->denyAccess('delete', $entity);
         $config = $this->registry->getConfig($entityClass);
 
-        if (!$this->csrfTokenManager->isTokenValid(new CsrfToken('delete'.$entity->getID(), (string) $request->request->get('_token')))) {
-            $this->flash('error', 'csfr_invalid');
-
-            return new RedirectResponse($this->urlGenerator->generate($config->getRouteBase().'_new'));
-        }
-
         if (!$this->deleteHelper->checkDelete($entity)) {
             return new RedirectResponse($this->urlGenerator->generate($config->getRouteBase().'_edit', ['id' => $entity->getID()]));
         }
 
-        if ($entity instanceof AbstractStructuralDBElement && $request->get('delete_recursive', false)) {
+        if ($entity instanceof AbstractStructuralDBElement && $request->request->getBoolean('delete_recursive')) {
             $canDelete = true;
-            $recursionHelper->execute($entity, function (AbstractStructuralDBElement $el) use (&$canDelete) {
-                if (!$this->deleteHelper->checkContainsNoParts($el)) {
+            $recursionHelper->execute($entity, function (AbstractStructuralDBElement $el) use (&$canDelete): void {
+                if (!$this->deleteHelper->checkDelete($el)) {
                     $canDelete = false;
                 }
             });
@@ -451,7 +451,7 @@ final readonly class AdminPageHandler
     private function denyExportWithoutPartAccess(string $entityClass, Request $request): void
     {
         //Read the level the same way as EntityExporter::exportEntityFromRequest()
-        if (is_a($entityClass, Project::class, true) && $request->get('level') === 'full') {
+        if (is_a($entityClass, Project::class, true) && ($request->query->get('level') ?? $request->request->get('level')) === 'full') {
             $this->denyAccess('@parts.read');
         }
     }
@@ -472,7 +472,7 @@ final readonly class AdminPageHandler
             return null;
         }
         $this->denyAccess('show_history', $entity);
-        $dt = ctype_digit($timestamp) ? (new DateTime())->setTimestamp((int) $timestamp) : new DateTime($timestamp);
+        $dt = TimeTravel::parseTimestamp($timestamp);
         $this->timeTravel->revertEntityToTimestamp($entity, $dt);
 
         return $dt;
@@ -567,8 +567,8 @@ final readonly class AdminPageHandler
                 ->select('an.name AS alt_name', 'e.id AS element_id')
                 ->from($altNameClass, 'an')
                 ->join('an.element', 'e')
-                ->orderBy('an.name', 'ASC')
-                ->addOrderBy('e.name', 'ASC')
+                ->orderBy('an.name', \SortDirection::Ascending)
+                ->addOrderBy('e.name', \SortDirection::Ascending)
                 ->getQuery()
                 ->getArrayResult();
 

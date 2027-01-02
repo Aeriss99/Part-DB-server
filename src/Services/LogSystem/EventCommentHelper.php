@@ -41,10 +41,12 @@ declare(strict_types=1);
 
 namespace App\Services\LogSystem;
 
+use Symfony\Contracts\Service\ResetInterface;
+
 /**
  * @see \App\Tests\Services\LogSystem\EventCommentHelperTest
  */
-class EventCommentHelper
+class EventCommentHelper implements ResetInterface
 {
     protected const MAX_MESSAGE_LENGTH = 255;
 
@@ -55,9 +57,9 @@ class EventCommentHelper
     }
 
     /**
-     * Set the message that will be saved for all ElementEdited/Created/Deleted messages during the next flush.
+     * Set the message that will be saved for all ElementEdited/Created/Deleted messages until the end of the request (or
+     * until it is changed), even if the changes are saved in multiple steps.
      * Set to null if no message should be shown.
-     * After the flush this message is cleared.
      */
     public function setMessage(?string $message): void
     {
@@ -87,5 +89,13 @@ class EventCommentHelper
     public function isMessageSet(): bool
     {
         return is_string($this->message);
+    }
+
+    /**
+     * Called automatically between two requests, so that the message is not used for the changes of the next request.
+     */
+    public function reset(): void
+    {
+        $this->message = null;
     }
 }

@@ -28,7 +28,7 @@ use App\Entity\Base\AbstractStructuralDBElement;
 use App\Repository\AbstractPartsContainingRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Container\ContainerInterface;
-use Symfony\Component\DependencyInjection\Attribute\TaggedLocator;
+use Symfony\Component\DependencyInjection\Attribute\AutowireLocator;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Session;
 
@@ -42,7 +42,7 @@ final readonly class AdminDeleteHelper
 {
     public function __construct(
         private AdminCrudRegistry $registry,
-        #[TaggedLocator(AdminPageExtensionInterface::class)]
+        #[AutowireLocator(AdminPageExtensionInterface::class)]
         private ContainerInterface $extensions,
         private EntityManagerInterface $em,
         private RequestStack $requestStack,

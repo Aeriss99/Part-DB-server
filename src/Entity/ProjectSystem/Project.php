@@ -22,9 +22,10 @@ declare(strict_types=1);
 
 namespace App\Entity\ProjectSystem;
 
+use ApiPlatform\Metadata\QueryParameter;
+use App\ApiPlatform\Filter\MultiSortFilter;
+use App\Entity\Base\AbstractDBElement;
 use Doctrine\Common\Collections\Criteria;
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Metadata\ApiFilter;
 use ApiPlatform\Metadata\ApiProperty;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
@@ -43,7 +44,7 @@ use App\Entity\Attachments\Attachment;
 use App\Mcp\DTO\ElementByIdInput;
 use App\Mcp\DTO\StructuralElementOverview;
 use App\Mcp\DTO\StructuralElementSearchInput;
-use App\Repository\Parts\DeviceRepository;
+use App\Repository\StructuralDBElementRepository;
 use App\State\Mcp\GetStructuralElementDetailsProcessor;
 use App\State\Mcp\ListStructuralElementsProcessor;
 use App\Validator\Constraints\UniqueObjectCollection;
@@ -62,6 +63,7 @@ use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 use SortDirection;
 use InvalidArgumentException;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 use Symfony\Component\Validator\Context\ExecutionContextInterface;
@@ -73,7 +75,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
  */
 #[EntityConfig(routeBase: 'project', icon: 'fa-archive')]
 #[AdminCrud(formClass: ProjectAdminForm::class, showAlternativeNames: false, extensionClass: ProjectAdminExtension::class)]
-#[ORM\Entity(repositoryClass: DeviceRepository::class)]
+#[ORM\Entity(repositoryClass: StructuralDBElementRepository::class)]
 #[ORM\Table(name: 'projects')]
 #[ApiResource(
     operations: [
@@ -114,9 +116,10 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
         ),
     ],
 )]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(LikeFilter::class, properties: ["name", "comment"])]
-#[ApiFilter(OrderFilter::class, properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[QueryParameter(key: 'properties', filter: new PropertyFilter())]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['name', 'comment'])]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[DiscriminatorMapType('project', class: AbstractDBElement::class)]
 class Project extends AbstractStructuralDBElement
 {
     /**
@@ -194,11 +197,11 @@ class Project extends AbstractStructuralDBElement
      */
     #[ORM\OneToMany(targetEntity: ProjectParameter::class, mappedBy: 'element', cascade: ['persist', 'remove'], orphanRemoval: true)]
     #[ORM\OrderBy(['group' => SortDirection::Ascending, 'name' => SortDirection::Ascending])]
-    #[Groups(['project:read', 'project:write'])]
+    #[Groups(['project:read', 'project:write', 'full', 'import'])]
     protected Collection $parameters;
 
     #[ORM\OneToMany(targetEntity: ProjectAlternativeName::class, mappedBy: 'element', cascade: ['persist', 'remove'], orphanRemoval: true)]
-    #[ORM\OrderBy(['sort_index' => 'ASC', 'name' => 'ASC'])]
+    #[ORM\OrderBy(['sort_index' => SortDirection::Ascending, 'name' => SortDirection::Ascending])]
     protected Collection $alternative_names;
 
     #[Groups(['project:read'])]

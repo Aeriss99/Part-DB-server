@@ -47,18 +47,20 @@ To connect KiCad with Part-DB do the following steps:
     "source": {
         "type": "REST_API",
         "api_version": "v1",
-        "root_url": "http://kicad-instance.invalid/en/kicad-api/",
+        "root_url": "http://kicad-instance.invalid/kicad-api/",
         "token": "THE_GENERATED_API_TOKEN",
         "timeout_parts_seconds": 60,
         "timeout_categories_seconds": 600
     }
 }    
 ```
-4. Replace the `root_url` with the URL of your Part-DB instance plus `/en/kicad-api/`. You can find the right value for this in the Part-DB user settings page under "API endpoints" in the "API tokens" panel.
+4. Replace the `root_url` with the URL of your Part-DB instance plus `/kicad-api/`. You can find the right value for this in the Part-DB user settings page under "API endpoints" in the "API tokens" panel.
 5. Replace the `token` field value with the token you have generated in step 1.
 6. Open KiCad and add this created file as a HTTP library in the KiCad symbol table under (Preferences --> Manage Symbol Libraries)
 
 {: .note }
+> Before Part-DB 3.0, the URL contained a language code (`/en/kicad-api/`). This URL still works, so existing library files do not have to be changed immediately. It is deprecated however and will be removed in a future major version.
+>
 > The KiCad API can only be used with a valid token, even if the `anonymous` user is allowed to read parts. The user of the token needs the permission to access the API (`API -> Access API`). Part-DB 2.22.4 and older did not enforce this, so check both if KiCad can not connect anymore after an update.
 
 If you then place a new part, the library dialog opens, and you should be able to see the categories and parts from Part-DB.
@@ -87,6 +89,15 @@ you need to define at least a symbol, footprint, reference prefix, or value on a
 You can use the "Force visibility" checkbox on a part or category to override this behavior and force parts to be visible or hidden in KiCad.
 
 *Please note that KiCad caches the library categories. So if you change something that would change the visible categories in KiCad, you have to reload Eeschema to see the changes.*
+
+### Parts with the same name
+
+KiCad identifies the parts of a library only by their name. If multiple parts visible in KiCad have the same name (e.g.
+`10k` resistors of different sizes), the oldest one keeps its name and the ID is appended to the names of the others, e.g.
+`10k (#123)`. The value shown in the schematic does not contain the ID.
+
+If the oldest part is deleted, renamed or hidden, the next oldest one is shown without ID. Symbols which were already placed
+in a schematic then have to be updated.
 
 ### Category depth in KiCad
 

@@ -23,27 +23,40 @@ declare(strict_types=1);
 
 namespace App\Services\LabelSystem\BarcodeScanner;
 
-use GtinValidation\GtinValidator;
+use App\Helpers\GTIN;
+use Symfony\Component\Translation\TranslatableMessage;
 
 readonly class GTINBarcodeScanResult implements BarcodeScanResultInterface
 {
-
-    private GtinValidator $validator;
-
     public function __construct(
         public string $gtin,
     ) {
-        $this->validator = new GtinValidator($this->gtin);
     }
 
     public function getDecodedForInfoMode(): array
     {
-        $obj = $this->validator->getGtinObject();
-        return [
+        $decoded = [
             'GTIN' => $this->gtin,
-            'GTIN type' => $obj->getType(),
-            'Valid' => $this->validator->isValid() ? 'Yes' : 'No',
+            'GTIN type' => GTIN::getType($this->gtin) ?? 'Invalid GTIN',
+            'Valid' => GTIN::isValid($this->gtin) ? 'Yes' : 'No',
         ];
+
+        $kind = GTIN::getKind($this->gtin);
+        if ($kind !== null) {
+            $decoded['label_scanner.gtin.kind'] = new TranslatableMessage('label_scanner.gtin.kind.'.$kind);
+        }
+
+        $packaging = GTIN::getPackaging($this->gtin);
+        if ($packaging !== null) {
+            $decoded['label_scanner.gtin.packaging'] = new TranslatableMessage('label_scanner.gtin.packaging.'.$packaging);
+        }
+
+        $contained = GTIN::getContainedGTIN($this->gtin);
+        if ($contained !== null) {
+            $decoded['label_scanner.gtin.contained'] = $contained;
+        }
+
+        return $decoded;
     }
 
     /**
@@ -53,10 +66,6 @@ readonly class GTINBarcodeScanResult implements BarcodeScanResultInterface
      */
     public static function isValidGTIN(string $input): bool
     {
-        try {
-            return (new GtinValidator($input))->isValid();
-        } catch (\Exception $e) {
-            return false;
-        }
+        return GTIN::isValid($input);
     }
 }

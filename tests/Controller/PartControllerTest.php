@@ -22,8 +22,11 @@ declare(strict_types=1);
 
 namespace App\Tests\Controller;
 
+use App\Settings\MiscSettings\IpnSuggestSettings;
 use App\Entity\InfoProviderSystem\BulkImportJobStatus;
 use App\Entity\InfoProviderSystem\BulkInfoProviderImportJob;
+use App\Entity\LogSystem\ElementDeletedLogEntry;
+use App\Entity\LogSystem\LogTargetType;
 use App\Entity\Parts\Category;
 use App\Entity\Parts\Footprint;
 use App\Entity\Parts\Manufacturer;
@@ -35,6 +38,7 @@ use App\Entity\ProjectSystem\Project;
 use App\Entity\ProjectSystem\ProjectBOMEntry;
 use App\Entity\UserSystem\User;
 use App\Services\InfoProviderSystem\DTOs\BulkSearchResponseDTO;
+use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
@@ -44,6 +48,8 @@ use Symfony\Component\HttpFoundation\Response;
 #[Group("DB")]
 final class PartControllerTest extends WebTestCase
 {
+    use CsrfTokenTestTrait;
+
     public function testShowPart(): void
     {
         $client = static::createClient();
@@ -146,7 +152,7 @@ final class PartControllerTest extends WebTestCase
         // Create a bulk job
         $job = new BulkInfoProviderImportJob();
         $job->setCreatedBy($user);
-        $job->setPartIds([$part->getId()]);
+        $job->addPart($part);
         $job->setStatus(BulkImportJobStatus::IN_PROGRESS);
         $job->setSearchResults(new BulkSearchResponseDTO([]));
 
@@ -568,17 +574,19 @@ final class PartControllerTest extends WebTestCase
     #[DataProvider('openRedirectProvider')]
     public function testWithdrawDoesNotRedirectToExternalUrl(string $redirect): void
     {
-        //Regression test for an open redirect via the _redirect parameter. The redirect also happens if the CSRF
-        //token is invalid, so we can test it without modifying anything.
+        //Regression test for an open redirect via the _redirect parameter. The redirect also happens for an
+        //amount of zero, so we can test it without modifying anything.
         $client = static::createClient();
         $this->loginAsUser($client, 'admin');
 
-        $client->request('POST', '/en/part/1/add_withdraw', [
-            '_csfr' => 'invalid',
+        $client->request('POST', '/en/part/3/add_withdraw', [
+            '_csfr' => $this->createCsrfToken($client, 'part_withraw3'),
+            'lot_id' => $this->getLotIdOfPart($client, 3),
+            'amount' => '0',
             '_redirect' => $redirect,
         ]);
 
-        $this->assertResponseRedirects('/en/part/1/info');
+        $this->assertResponseRedirects('/en/part/3/info');
     }
 
     public function testWithdrawRedirectsToLocalUrl(): void
@@ -586,8 +594,10 @@ final class PartControllerTest extends WebTestCase
         $client = static::createClient();
         $this->loginAsUser($client, 'admin');
 
-        $client->request('POST', '/en/part/1/add_withdraw', [
-            '_csfr' => 'invalid',
+        $client->request('POST', '/en/part/3/add_withdraw', [
+            '_csfr' => $this->createCsrfToken($client, 'part_withraw3'),
+            'lot_id' => $this->getLotIdOfPart($client, 3),
+            'amount' => '0',
             '_redirect' => '/en/parts?page=2',
         ]);
 
@@ -616,6 +626,189 @@ final class PartControllerTest extends WebTestCase
         );
     }
 
+    public function testWithdrawWithInvalidCsrfTokenIsRejected(): void
+    {
+        $client = static::createClient();
+        $this->loginAsUser($client, 'admin');
+
+        $client->request('POST', '/en/part/1/add_withdraw', ['_csfr' => 'invalid']);
+
+        $this->assertResponseStatusCodeSame(Response::HTTP_FORBIDDEN);
+        $this->assertStringContainsString('CSRF Token invalid', (string) $client->getResponse()->getContent());
+    }
+
+    private function getLotIdOfPart($client, int $partId): int
+    {
+        $part = $client->getContainer()->get('doctrine')->getManager()->find(Part::class, $partId);
+        $lot = $part?->getPartLots()->first();
+        self::assertInstanceOf(PartLot::class, $lot);
+
+        return $lot->getID();
+    }
+
+    /**
+     * The merged part takes over unique values of the other part, which still has them in the database until it is deleted
+     */
+    public function testMergeTakesOverIpnAndBuiltProject(): void
+    {
+        $client = static::createClient();
+        $this->loginAsUser($client, 'admin');
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        [$target, $other] = $this->createPartsToMerge($entityManager);
+
+        $other->setIpn('MERGE-IPN-1');
+        $other->getEdaInfo()->setKicadSymbol('Device:R');
+        $project = new Project();
+        $project->setName('Merge Built Project');
+        $project->setBuildPart($other);
+        $entityManager->persist($project);
+        $entityManager->flush();
+        [$targetId, $otherId, $projectId] = [$target->getID(), $other->getID(), $project->getID()];
+        $entityManager->clear();
+
+        $crawler = $client->request('GET', "/en/part/{$targetId}/merge/{$otherId}");
+        $this->assertResponseIsSuccessful();
+        $client->submit($crawler->filter('button[name="part_base[save]"]')->form());
+        $this->assertResponseRedirects();
+
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        $entityManager->clear();
+        $this->assertNull($entityManager->find(Part::class, $otherId));
+        $merged = $entityManager->find(Part::class, $targetId);
+        $this->assertSame('MERGE-IPN-1', $merged->getIpn());
+        $this->assertSame('Device:R', $merged->getEdaInfo()->getKicadSymbol());
+        $this->assertSame($targetId, $entityManager->find(Project::class, $projectId)?->getBuildPart()?->getID());
+    }
+
+    public function testMergeTakesOverLotsWithBarcodes(): void
+    {
+        $client = static::createClient();
+        $this->loginAsUser($client, 'admin');
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        [$target, $other] = $this->createPartsToMerge($entityManager);
+        $other->addPartLot((new PartLot())->setAmount(3)->setUserBarcode('MERGE-BARCODE-1'));
+        $entityManager->flush();
+        [$targetId, $otherId, $lotId] = [$target->getID(), $other->getID(), $other->getPartLots()->first()->getID()];
+        $entityManager->clear();
+
+        $crawler = $client->request('GET', "/en/part/{$targetId}/merge/{$otherId}");
+        $client->submit($crawler->filter('button[name="part_base[save]"]')->form());
+        $this->assertResponseRedirects();
+
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        $entityManager->clear();
+        $this->assertNull($entityManager->find(Part::class, $otherId));
+        $lots = $entityManager->getRepository(PartLot::class)->findBy(['user_barcode' => 'MERGE-BARCODE-1']);
+        $this->assertCount(1, $lots);
+        $this->assertSame($targetId, $lots[0]->getPart()?->getID());
+
+        //The barcode must still be known, when the deleted lot is restored later
+        $log = $entityManager->getRepository(ElementDeletedLogEntry::class)
+            ->findOneBy(['target_type' => LogTargetType::PART_LOT, 'target_id' => $lotId]);
+        $this->assertSame('MERGE-BARCODE-1', $log?->getOldData()['user_barcode'] ?? null);
+    }
+
+    public function testMergeStillRejectsTheBarcodeOfAThirdPart(): void
+    {
+        $client = static::createClient();
+        $this->loginAsUser($client, 'admin');
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        [$target, $other, $third] = $this->createPartsToMerge($entityManager);
+        $other->addPartLot((new PartLot())->setAmount(1)->setUserBarcode('MERGE-BARCODE-2'));
+        $third->addPartLot((new PartLot())->setAmount(1)->setUserBarcode('MERGE-BARCODE-2'));
+        $entityManager->flush();
+        [$targetId, $otherId] = [$target->getID(), $other->getID()];
+        $entityManager->clear();
+
+        $crawler = $client->request('GET', "/en/part/{$targetId}/merge/{$otherId}");
+        $client->submit($crawler->filter('button[name="part_base[save]"]')->form());
+        $this->assertResponseStatusCodeSame(Response::HTTP_UNPROCESSABLE_ENTITY);
+    }
+
+    public function testMergeStillRejectsTheIpnOfAThirdPart(): void
+    {
+        $client = static::createClient();
+        $this->loginAsUser($client, 'admin');
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        [$target, $other, $third] = $this->createPartsToMerge($entityManager);
+        $third->setIpn('MERGE-IPN-2');
+        $entityManager->flush();
+        [$targetId, $otherId] = [$target->getID(), $other->getID()];
+        $entityManager->clear();
+
+        $crawler = $client->request('GET', "/en/part/{$targetId}/merge/{$otherId}");
+        $form = $crawler->filter('button[name="part_base[save]"]')->form();
+        $form['part_base[ipn]'] = 'MERGE-IPN-2';
+        $client->submit($form);
+        $this->assertResponseStatusCodeSame(Response::HTTP_UNPROCESSABLE_ENTITY);
+
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        $entityManager->clear();
+        $this->assertNotNull($entityManager->find(Part::class, $otherId));
+    }
+
+    public function testMergeOfTwoBuildPartsIsRefused(): void
+    {
+        $client = static::createClient();
+        $this->loginAsUser($client, 'admin');
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        [$target, $other] = $this->createPartsToMerge($entityManager);
+        foreach ([$target, $other] as $part) {
+            $project = new Project();
+            $project->setName('Project of '.$part->getName());
+            $project->setBuildPart($part);
+            $entityManager->persist($project);
+        }
+        $entityManager->flush();
+
+        $client->request('GET', "/en/part/{$target->getID()}/merge/{$other->getID()}");
+        $this->assertResponseRedirects("/en/part/{$target->getID()}/info");
+        $client->followRedirect();
+        $this->assertStringContainsString('both represent the builds of a', (string) $client->getResponse()->getContent());
+    }
+
+    public function testMergeOfBuildPartUsedInItsOwnProjectIsRefused(): void
+    {
+        $client = static::createClient();
+        $this->loginAsUser($client, 'admin');
+        $entityManager = $client->getContainer()->get('doctrine')->getManager();
+        [$target, $other] = $this->createPartsToMerge($entityManager);
+        $project = new Project();
+        $project->setName('Merge Own Project');
+        $project->setBuildPart($other);
+        $entry = (new ProjectBOMEntry())->setQuantity(1.0);
+        $project->addBomEntry($entry);
+        $target->addProjectBomEntry($entry);
+        $entityManager->persist($project);
+        $entityManager->flush();
+        [$targetId, $otherId] = [$target->getID(), $other->getID()];
+        $entityManager->clear();
+
+        foreach ([[$targetId, $otherId], [$otherId, $targetId]] as [$a, $b]) {
+            $client->request('GET', "/en/part/{$a}/merge/{$b}");
+            $this->assertResponseRedirects("/en/part/{$a}/info");
+        }
+    }
+
+    /**
+     * @return Part[]
+     */
+    private function createPartsToMerge(EntityManagerInterface $entityManager): array
+    {
+        $category = $entityManager->find(Category::class, 1);
+        $parts = [];
+        foreach (['Merge Target', 'Merge Other', 'Merge Third'] as $name) {
+            $part = new Part();
+            $part->setName($name);
+            $part->setCategory($category);
+            $entityManager->persist($part);
+            $parts[] = $part;
+        }
+        $entityManager->flush();
+
+        return $parts;
+    }
+
     private function loginAsUser($client, string $username): void
     {
         $entityManager = $client->getContainer()->get('doctrine')->getManager();
@@ -629,4 +822,68 @@ final class PartControllerTest extends WebTestCase
         $client->loginUser($user);
     }
 
+    public function testPartCanNotBeMergedWithItself(): void
+    {
+        $client = static::createClient([], ['PHP_AUTH_USER' => 'admin', 'PHP_AUTH_PW' => 'test']);
+        $id = static::getContainer()->get('doctrine')->getRepository(Part::class)->findOneBy([])->getID();
+
+        $client->request('GET', "/en/part/$id/merge/$id");
+        self::assertResponseRedirects("/en/part/$id/info");
+
+        $client->request('POST', "/en/part/$id/merge/$id");
+        self::assertResponseRedirects("/en/part/$id/info");
+        self::assertNotNull(static::getContainer()->get('doctrine')->getRepository(Part::class)->find($id));
+    }
+
+    public function testClonedPartWithIpnAndBarcodeCanBeSaved(): void
+    {
+        $client = static::createClient([], ['PHP_AUTH_USER' => 'admin', 'PHP_AUTH_PW' => 'test']);
+        $em = static::getContainer()->get('doctrine')->getManager();
+        $part = (new Part())->setName('Clone source')->setIpn('CLONE-1')
+            ->setCategory($em->getRepository(Category::class)->findOneBy([]));
+        $part->addPartLot((new PartLot())->setUserBarcode('CLONE-BARCODE'));
+        $em->persist($part);
+        $em->flush();
+        $id = $part->getID();
+
+        $crawler = $client->request('GET', "/en/part/$id/clone");
+        self::assertResponseIsSuccessful();
+        $client->submit($crawler->filter('button[name="part_base[save]"]')->form());
+        self::assertResponseRedirects();
+
+        $em = static::getContainer()->get('doctrine')->getManager();
+        $em->clear();
+        $parts = $em->getRepository(Part::class)->findBy(['name' => 'Clone source'], ['id' => 'ASC']);
+        self::assertCount(2, $parts);
+        self::assertSame(['CLONE-1', null], [$parts[0]->getIpn(), $parts[1]->getIpn()]);
+        self::assertSame('CLONE-BARCODE', $parts[0]->getPartLots()->first()->getUserBarcode());
+        self::assertNull($parts[1]->getPartLots()->first()->getUserBarcode());
+    }
+
+    public function testClonedPartKeepsIpnIfSuffixIsAppended(): void
+    {
+        $client = static::createClient([], ['PHP_AUTH_USER' => 'admin', 'PHP_AUTH_PW' => 'test']);
+        $client->disableReboot();
+        $em = static::getContainer()->get('doctrine')->getManager();
+        $part = (new Part())->setName('Clone source')->setIpn('CLONE-1')
+            ->setCategory($em->getRepository(Category::class)->findOneBy([]));
+        $em->persist($part);
+        $em->flush();
+        static::getContainer()->get(IpnSuggestSettings::class)->autoAppendSuffix = true;
+
+        $crawler = $client->request('GET', '/en/part/'.$part->getID().'/clone');
+        self::assertSame('CLONE-1', $crawler->filter('[name="part_base[ipn]"]')->attr('value'));
+    }
+
+    public function testEditPartWithoutButtonNameRedirects(): void
+    {
+        $client = static::createClient();
+        $this->loginAsUser($client, 'admin');
+
+        $form = $client->request('GET', '/en/part/1/edit')->filter('form[name="part_base"]')->form();
+        //The values do not contain a button, e.g. like when a script submits the form
+        $client->request('POST', $form->getUri(), $form->getPhpValues());
+
+        $this->assertResponseRedirects('/en/part/1/edit');
+    }
 }

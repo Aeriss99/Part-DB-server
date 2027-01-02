@@ -90,21 +90,23 @@ class AttachmentURLGenerator
 
     /**
      * Returns a URL under which the attachment file can be viewed.
+     * @param  bool  $useViewers If true, HTML files and 3D models are served via the viewer pages meant for the browser. If false,
+     * the file itself is linked, which is what API clients need.
      * @return string|null The URL or null if the attachment file is not existing
      */
-    public function getInternalViewURL(Attachment $attachment): ?string
+    public function getInternalViewURL(Attachment $attachment, bool $useViewers = true): ?string
     {
         $absolute_path = $this->attachmentHelper->toAbsoluteInternalFilePath($attachment);
         if (null === $absolute_path) {
             return null;
         }
 
-        if ($this->attachmentsSettings->showHTMLAttachments && $attachment->isLocalHTMLFile()) {
+        if ($useViewers && $this->attachmentsSettings->showHTMLAttachments && $attachment->isLocalHTMLFile()) {
             return $this->urlGenerator->generate('attachment_html_sandbox', ['id' => $attachment->getID()]);
         }
 
         //3D models can not be displayed by the browser itself, so serve the interactive viewer instead
-        if ($attachment->is3DModel()) {
+        if ($useViewers && $attachment->is3DModel()) {
             return $this->urlGenerator->generate('attachment_3d_viewer', ['id' => $attachment->getID()]);
         }
 
@@ -147,11 +149,11 @@ class AttachmentURLGenerator
             return $this->urlGenerator->generate('attachment_view', ['id' => $attachment->getID()]);
         }
 
-        //GD can not work with SVG, so serve it directly...
+        //GD can not work with SVG and icons, so serve it directly...
         //We can not use getExtension here, because it uses the original filename and not the real extension
         //Instead we use the logic, which is also used to determine if the attachment is a picture
         $extension = pathinfo(parse_url($attachment->getInternalPath(), PHP_URL_PATH) ?? '', PATHINFO_EXTENSION);
-        if ('svg' === $extension) {
+        if (in_array(strtolower($extension), ['svg', 'ico', 'cur'], true)) {
             return $this->assets->getUrl($asset_path);
         }
 

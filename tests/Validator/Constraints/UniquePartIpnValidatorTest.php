@@ -35,14 +35,14 @@ use Symfony\Component\Validator\Test\ConstraintValidatorTestCase;
 
 final class UniquePartIpnValidatorTest extends ConstraintValidatorTestCase
 {
-    private EntityManagerInterface&MockObject $em;
-    private IpnSuggestSettings&MockObject $ipnSettings;
+    private EntityManagerInterface&\PHPUnit\Framework\MockObject\Stub $em;
+    private IpnSuggestSettings&\PHPUnit\Framework\MockObject\Stub $ipnSettings;
 
     protected function createValidator(): ConstraintValidatorInterface
     {
-        $this->em = $this->createMock(EntityManagerInterface::class);
-        // createMock() bypasses the ForbidConstructorTrait; public properties are accessible directly
-        $this->ipnSettings = $this->createMock(IpnSuggestSettings::class);
+        $this->em = $this->createStub(EntityManagerInterface::class);
+        // createStub() bypasses the ForbidConstructorTrait; public properties are accessible directly
+        $this->ipnSettings = $this->createStub(IpnSuggestSettings::class);
         $this->ipnSettings->autoAppendSuffix = false;
 
         return new UniquePartIpnValidator($this->em, $this->ipnSettings);
@@ -69,7 +69,7 @@ final class UniquePartIpnValidatorTest extends ConstraintValidatorTestCase
 
     public function testUniqueIpnIsValid(): void
     {
-        $repo = $this->createMock(\Doctrine\ORM\EntityRepository::class);
+        $repo = $this->createStub(\Doctrine\ORM\EntityRepository::class);
         $repo->method('findBy')->willReturn([]);
         $this->em->method('getRepository')->willReturn($repo);
 
@@ -85,8 +85,10 @@ final class UniquePartIpnValidatorTest extends ConstraintValidatorTestCase
         $existingPart = new Part();
         $ref = new \ReflectionProperty(AbstractDBElement::class, 'id');
         $ref->setValue($existingPart, 99);
+        //Some databases compare case-insensitively, so the found IPN does not have to be identical
+        $existingPart->setIpn('duplicate-ipn');
 
-        $repo = $this->createMock(\Doctrine\ORM\EntityRepository::class);
+        $repo = $this->createStub(\Doctrine\ORM\EntityRepository::class);
         $repo->method('findBy')->willReturn([$existingPart]);
         $this->em->method('getRepository')->willReturn($repo);
 
@@ -98,6 +100,23 @@ final class UniquePartIpnValidatorTest extends ConstraintValidatorTestCase
         $this->validator->validate('DUPLICATE-IPN', $constraint);
         $this->buildViolation($constraint->message)
             ->setParameter('{{ value }}', 'DUPLICATE-IPN')
+            ->setCause([$existingPart])
             ->assertRaised();
+    }
+
+    public function testIpnReleasedByAnotherPartIsValid(): void
+    {
+        //The part still has the IPN in the database, but it was already removed from it in memory
+        $existingPart = new Part();
+        $ref = new \ReflectionProperty(AbstractDBElement::class, 'id');
+        $ref->setValue($existingPart, 99);
+
+        $repo = $this->createStub(\Doctrine\ORM\EntityRepository::class);
+        $repo->method('findBy')->willReturn([$existingPart]);
+        $this->em->method('getRepository')->willReturn($repo);
+
+        $this->setObject(new Part());
+        $this->validator->validate('RELEASED-IPN', new UniquePartIpnConstraint());
+        $this->assertNoViolation();
     }
 }

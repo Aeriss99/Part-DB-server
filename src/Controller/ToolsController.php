@@ -33,9 +33,12 @@ use App\Services\System\GitVersionInfoProvider;
 use App\Services\System\UpdateAvailableFacade;
 use App\Settings\AppSettings;
 use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Process\ExecutableFinder;
+use Symfony\Component\Process\Process;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Runtime\SymfonyRuntime;
 
@@ -53,7 +56,8 @@ class ToolsController extends AbstractController
     #[Route(path: '/server_infos', name: 'tools_server_infos')]
     public function systemInfos(GitVersionInfoProvider $versionInfo, DBInfoHelper $DBInfoHelper, NatsortDebugHelper $natsortDebugHelper,
         AttachmentSubmitHandler $attachmentSubmitHandler, UpdateAvailableFacade $updateAvailableManager,
-        AppSettings $settings): Response
+        AppSettings $settings,
+        #[Autowire(env: 'default::OAUTH2_ENCRYPTION_KEY')] ?string $oauthEncryptionKey = null): Response
     {
         $this->denyAccessUnlessGranted('@system.server_infos');
 
@@ -63,7 +67,7 @@ class ToolsController extends AbstractController
         //without it OAUTH_SERVER_ENABLED=1 alone does not mean the server is usable.
         $oauth_keypair_exists = is_file($this->getParameter('kernel.project_dir').'/uploads/oauth_private.key')
             && is_file($this->getParameter('kernel.project_dir').'/uploads/oauth_public.key');
-        $oauth_encryption_key_set = !empty($_ENV['OAUTH2_ENCRYPTION_KEY']);
+        $oauth_encryption_key_set = !empty($oauthEncryptionKey);
         $oauth_fully_configured = $oauth_server_enabled && $oauth_keypair_exists && $oauth_encryption_key_set;
 
         $default_uri = $this->getParameter('partdb.default_uri');
@@ -93,6 +97,7 @@ class ToolsController extends AbstractController
             'configured_max_file_size' => $settings->system->attachments->maxFileSize,
             'effective_max_file_size' => $attachmentSubmitHandler->getMaximumEffectiveUploadSize(),
             'saml_enabled' => $this->getParameter('partdb.saml.enabled'),
+            'oidc_enabled' => $this->getParameter('partdb.oidc.enabled'),
             'oauth_server_enabled' => $oauth_server_enabled,
             'oauth_server_fully_configured' => $oauth_fully_configured,
             'oauth_dcr_enabled' => $oauth_dcr_enabled,
@@ -102,9 +107,11 @@ class ToolsController extends AbstractController
             'php_version' => PHP_VERSION,
             'php_uname' => php_uname('a'),
             'php_sapi' => PHP_SAPI,
+            'nodejs_version' => $this->getNodeJsVersion(),
             'php_bit_size' => PHP_INT_SIZE * 8,
             'php_extensions' => [...get_loaded_extensions()],
             'php_opcache_enabled' => ini_get('opcache.enable'),
+            'php_deepclone_enabled' => extension_loaded('deepclone'),
             'php_upload_max_filesize' => ini_get('upload_max_filesize'),
             'php_post_max_size' => ini_get('post_max_size'),
             'php_max_input_vars' => ini_get('max_input_vars'),
@@ -120,7 +127,6 @@ class ToolsController extends AbstractController
             'db_user' => $DBInfoHelper->getDatabaseUsername() ?? 'Unknown',
             'db_natsort_method' => $natsortDebugHelper->getNaturalSortMethod(),
             'db_natsort_slow_allowed' => $natsortDebugHelper->isSlowNaturalSortAllowed(),
-            'db_sqlite_enforce_foreign_keys' => $this->getParameter('partdb.db.sqlite_enforce_foreign_keys'),
 
             //New version section
             'new_version_available' => $updateAvailableManager->isUpdateAvailable(),
@@ -294,5 +300,30 @@ class ToolsController extends AbstractController
             'overwrite' => $overwrite,
             'ids_param' => $idsParam,
         ]);
+    }
+
+    /**
+     * Returns the version of the Node.js installed on the server, or null if it is not available.
+     */
+    private function getNodeJsVersion(): ?string
+    {
+        try {
+            $node = (new ExecutableFinder())->find('node');
+            if ($node === null) {
+                return null;
+            }
+
+            $process = new Process([$node, '--version']);
+            $process->setTimeout(5);
+            $process->run();
+
+            if (!$process->isSuccessful()) {
+                return null;
+            }
+
+            return trim($process->getOutput()) ?: null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }

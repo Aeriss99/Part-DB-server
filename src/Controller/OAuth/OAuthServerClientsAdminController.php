@@ -26,10 +26,12 @@ use App\Form\OAuth\OAuthClientData;
 use App\Form\OAuth\OAuthClientType;
 use App\Services\OAuth\OAuthClientAdminManager;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\ExpressionLanguage\Expression;
 use Symfony\Component\Form\FormError;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsCsrfTokenValid;
 
 use function Symfony\Component\Translation\t;
 
@@ -64,8 +66,8 @@ class OAuthServerClientsAdminController extends AbstractController
     public function new(Request $request): Response
     {
         $this->denyAccessUnlessGranted('@system.manage_oauth_clients');
-        //Enforce full login for this action, because it is a high-risk action that can be used to create a client that can impersonate any user.
-        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER');
+        //Enforce a recent login for this action, because it is a high-risk action that can be used to create a client that can impersonate any user.
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_RECENTLY_IN_BROWSER');
 
         $data = new OAuthClientData();
         $form = $this->createForm(OAuthClientType::class, $data, [
@@ -95,7 +97,7 @@ class OAuthServerClientsAdminController extends AbstractController
     {
         $this->denyAccessUnlessGranted('@system.manage_oauth_clients');
         //Same reasoning as create(): editing a client's redirect URIs/scopes is just as high-risk as creating one.
-        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER');
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_RECENTLY_IN_BROWSER');
 
         $client = $this->manager->findClient($identifier);
         if (null === $client) {
@@ -128,14 +130,10 @@ class OAuthServerClientsAdminController extends AbstractController
     }
 
     #[Route(path: '/{identifier}/delete', name: 'oauth_clients_delete', methods: ['DELETE'])]
-    public function delete(string $identifier, Request $request): Response
+    #[IsCsrfTokenValid(new Expression("'oauth_client_delete' ~ args['identifier']"), '_token')]
+    public function delete(string $identifier): Response
     {
         $this->denyAccessUnlessGranted('@system.manage_oauth_clients');
-
-        if (!$this->isCsrfTokenValid('oauth_client_delete'.$identifier, $request->request->get('_token'))) {
-            $this->addFlash('error', 'csfr_invalid');
-            return $this->redirectToRoute('oauth_clients_list');
-        }
 
         if (!$this->manager->deleteClient($identifier)) {
             $this->addFlash('error', 'tfa_u2f.u2f_delete.not_existing');

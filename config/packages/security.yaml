@@ -1,4 +1,11 @@
+# yaml-language-server: $schema=../schema.json
 security:
+    # How long (in seconds) a login is sufficient for sensitive actions (like changing the 2FA settings), before the user
+    # has to confirm their identity again (see App\Security\Voter\BrowserLoginVoter)
+    recent_authentication_lifetime: 3600
+    # The same for single actions with a high impact (e.g. downloading backups or removing 2FA methods)
+    very_recent_authentication_lifetime: 900
+
     # https://symfony.com/doc/current/security.html#registering-the-user-hashing-passwords
     password_hashers:
         Symfony\Component\Security\Core\User\PasswordAuthenticatedUserInterface: 'auto'
@@ -9,24 +16,48 @@ security:
             entity:
                 class: App\Entity\UserSystem\User
                 property: name
+        # Only used for logins via OpenID Connect, creates and updates the users based on the data of the identity provider
+        oidc_user_provider:
+            id: App\Security\OidcUserProvider
 
 
     firewalls:
         dev:
-            pattern: ^/(_(profiler|wdt)|css|images|js|\.well-known)/
+            # Ensure dev tools and static assets are always allowed
+            pattern: ^/(_(profiler|wdt)|assets|build|css|images|js|\.well-known)/
             security: false
+
+        # All requests with an API token or OAuth2 access token (no matter to which URL). They must not use the session:
+        # every request is authenticated by its token only, so storing the login in a session would be useless.
+        # The endpoints of the REST API always use it, so that they can not be accessed with the login of the browser.
+        api_token:
+            request_matcher: App\Security\ApiTokenRequestMatcher
+            stateless: true
+            provider: app_user_provider
+            user_checker: App\Security\UserChecker
+            entry_point: App\Security\AuthenticationEntryPoint
+            custom_authenticators:
+                - App\Security\ApiTokenAuthenticator
+                - App\Security\OAuth\OAuthBearerAuthenticator
+            login_throttling:
+                # Share the limiter with the main firewall, so that wrong tokens and wrong passwords are counted together
+                limiter: security.login_throttling.main.limiter
+
         main:
             provider: app_user_provider
             lazy: true
             user_checker: App\Security\UserChecker
+            user_checker_on_refresh: true
             entry_point: App\Security\AuthenticationEntryPoint
+            # Used if a logged-in user has to confirm their identity again for a sensitive action
+            re_authentication_entry_point: App\Security\ReAuthenticationEntryPoint
 
             # Enable user impersonation
-            switch_user: { role: CAN_SWITCH_USER }
-
-            custom_authenticators:
-                - App\Security\ApiTokenAuthenticator
-                - App\Security\OAuth\OAuthBearerAuthenticator
+            # Impersonation is only possible via POST requests to a dedicated route, which are protected by a CSRF token
+            switch_user:
+                role: CAN_SWITCH_USER
+                path: switch_user
+                enable_csrf: true
 
             two_factor:
                 auth_form_path: 2fa_login
@@ -43,6 +74,34 @@ security:
                 check_path: saml_acs
                 login_path: saml_login
                 failure_path: login
+
+            # The routes only exist if OIDC is enabled (see config/routes/oidc_login.yaml)
+            oidc_login:
+                provider: oidc_user_provider
+                provider_uri: '%env(string:OIDC_ISSUER)%'
+                client_id: '%env(string:OIDC_CLIENT_ID)%'
+                client_authentication:
+                    client_secret_basic: '%env(string:OIDC_CLIENT_SECRET)%'
+                scope: '%env(string:OIDC_SCOPES)%'
+                # Users are identified by their username, like for SAML
+                user_identifier_claim: '%env(string:OIDC_USERNAME_CLAIM)%'
+                id_token_signature:
+                    algorithms: [ RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512 ]
+                # The clocks of Part-DB and the provider can differ slightly
+                allowed_time_drift: 60
+                check_path: oidc_login_check
+                start_path: oidc_login_start
+                login_path: login
+                failure_path: login
+                default_target_path: '/'
+                # Also log out at the identity provider
+                enable_end_session: true
+                # Must be registered at the identity provider, so it must not depend on the language of the user
+                post_logout_redirect_path: '/'
+
+            custom_authenticators:
+                # Passwordless login with a security key
+                - App\Security\WebauthnLoginAuthenticator
 
             # https://symfony.com/doc/current/security/form_login_setup.html
             form_login:
@@ -73,8 +132,9 @@ security:
         # The OAuth2 consent screen (see App\EventListener\OAuth\AuthorizationConsentListener) needs a
         # fully logged-in user - AuthorizationRequestResolveEventFactory throws otherwise. Requiring an interactive
         # browser login here (see App\Security\Voter\BrowserLoginVoter) triggers Symfony's normal
-        # redirect-to-login-then-back flow for anonymous requests, same as the user settings pages.
-        - { path: ^/oauth/authorize, role: IS_AUTHENTICATED_FULLY_IN_BROWSER }
+        # redirect-to-login-then-back flow for anonymous requests. Connecting an app is like creating an API token, so the
+        # login must be recent.
+        - { path: ^/oauth/authorize, role: IS_AUTHENTICATED_RECENTLY_IN_BROWSER }
         # RFC 7591 Dynamic Client Registration (App\Controller\OAuth\ClientRegistrationController) is
         # deliberately open/unauthenticated - see that class's docblock. Rate-limited, not access-controlled.
         - { path: ^/oauth/register, role: PUBLIC_ACCESS }
@@ -84,7 +144,7 @@ security:
         # Restrict access to API to users, which has the API access permission
         - { path: "^/api", allow_if: 'is_granted("@api.access_api") and is_authenticated()' }
         # Restrict access to KICAD to users, which has API access permission
-        # The routes are prefixed with the locale (e.g. /en/kicad-api/v1/)
+        # The locale prefix is optional, as the routes also exist as deprecated alias (e.g. /en/kicad-api/v1/)
         - { path: "^/([a-z]{2}(_[A-Z]{2})?/)?kicad-api", allow_if: 'is_granted("@api.access_api") and is_authenticated()' }
 
         # Restrict MCP access to users, which has the MCP access permission

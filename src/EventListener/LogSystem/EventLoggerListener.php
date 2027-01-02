@@ -22,7 +22,6 @@ declare(strict_types=1);
 
 namespace App\EventListener\LogSystem;
 
-use App\Entity\AlternativeNames\AbstractAlternativeName;
 use App\Entity\Attachments\Attachment;
 use App\Entity\Base\AbstractDBElement;
 use App\Entity\Base\AbstractStructuralDBElement;
@@ -34,13 +33,15 @@ use App\Entity\LogSystem\ElementEditedLogEntry;
 use App\Entity\OAuthToken;
 use App\Entity\Parameters\AbstractParameter;
 use App\Entity\Parts\Part;
+use App\Entity\Parts\PartAssociation;
 use App\Entity\Parts\PartLot;
 use App\Entity\Parts\Tag;
 use App\EntityListeners\TagAssignmentListener;
 use App\Entity\PriceInformations\Orderdetail;
 use App\Entity\PriceInformations\Pricedetail;
+use App\Entity\ProjectSystem\ProjectBOMEntry;
 use App\Entity\UserSystem\User;
-use App\Services\EntitySystem\EntityConfigRegistry;
+use App\Services\LogSystem\AlternativeNameChangeDetector;
 use App\Services\LogSystem\EventCommentHelper;
 use App\Services\LogSystem\EventLogger;
 use App\Services\LogSystem\EventUndoHelper;
@@ -71,7 +72,7 @@ class EventLoggerListener
     ];
 
     /**
-     * @var array If elements of the given class are deleted, a log for the given fields will be triggered
+     * @var array<class-string, string[]> If elements of the given class are deleted, a log for the given fields will be triggered
      */
     protected const TRIGGER_ASSOCIATION_LOG_WHITELIST = [
         PartLot::class => ['part'],
@@ -79,9 +80,15 @@ class EventLoggerListener
         Pricedetail::class => ['orderdetail'],
         Attachment::class => ['element'],
         AbstractParameter::class => ['element'],
+        ProjectBOMEntry::class => ['project', 'part'],
+        PartAssociation::class => ['owner', 'other'],
     ];
 
-    protected const MAX_STRING_LENGTH = 2000;
+    /**
+     * New values are shortened to this length. They are only used to display the changes, so they do not have to be
+     * complete, unlike the old values, which are needed to undo a change.
+     */
+    public const MAX_STRING_LENGTH = 2000;
 
     public function __construct(
         protected EventLogger $logger,
@@ -90,7 +97,7 @@ class EventLoggerListener
         private readonly HistorySettings $settings,
         protected PropertyAccessorInterface $propertyAccessor,
         protected EventUndoHelper $eventUndoHelper,
-        private readonly EntityConfigRegistry $entityConfigRegistry,
+        private readonly AlternativeNameChangeDetector $alternativeNameChangeDetector,
     ) {
     }
 
@@ -116,98 +123,11 @@ class EventLoggerListener
             }
         }
 
-        // Log the parent structural element as edited when alternative names are inserted, updated, or deleted.
-        // AbstractAlternativeName does not extend AbstractDBElement so validEntity() skips it; we handle it here.
-        /** @var array<int, AbstractStructuralDBElement> $affectedParents */
-        $affectedParents = [];
-        /** @var array<int, AbstractAlternativeName[]> $insertedByParent */
-        $insertedByParent = [];
-        /** @var array<int, AbstractAlternativeName[]> $deletedByParent */
-        $deletedByParent = [];
-
-        foreach ($uow->getScheduledEntityInsertions() as $entity) {
-            if ($entity instanceof AbstractAlternativeName) {
-                $parent = $entity->getElement();
-                if ($parent instanceof AbstractStructuralDBElement && $this->validEntity($parent)) {
-                    $oid = spl_object_id($parent);
-                    $affectedParents[$oid] = $parent;
-                    $insertedByParent[$oid][] = $entity;
-                }
+        //Alternative names have no log entries of their own
+        foreach ($this->alternativeNameChangeDetector->getChanges($uow) as ['element' => $element, 'old' => $old, 'new' => $new]) {
+            if ($this->validEntity($element)) {
+                $this->logAlternativeNamesChanged($element, $old, $new);
             }
-        }
-        foreach ($uow->getScheduledEntityUpdates() as $entity) {
-            if ($entity instanceof AbstractAlternativeName) {
-                $parent = $entity->getElement();
-                if ($parent instanceof AbstractStructuralDBElement && $this->validEntity($parent)) {
-                    $affectedParents[spl_object_id($parent)] = $parent;
-                }
-            }
-        }
-        foreach ($uow->getScheduledEntityDeletions() as $entity) {
-            if ($entity instanceof AbstractAlternativeName) {
-                $parent = $entity->getElement();
-                if ($parent instanceof AbstractStructuralDBElement && $this->validEntity($parent)) {
-                    $oid = spl_object_id($parent);
-                    $affectedParents[$oid] = $parent;
-                    $deletedByParent[$oid][] = $entity;
-                }
-            }
-        }
-
-        // Build a set of OIDs for entities being inserted in this flush — they have no ID yet
-        // and will be logged as "created" in postPersist, so we must not log an edit for them here.
-        $insertedOidsSet = [];
-        foreach ($uow->getScheduledEntityInsertions() as $insertedEntity) {
-            $insertedOidsSet[spl_object_id($insertedEntity)] = true;
-        }
-
-        foreach ($affectedParents as $oid => $parent) {
-            if (isset($insertedOidsSet[$oid])) {
-                // Parent is being created in this flush — no ID yet; skip to avoid TypeError.
-                continue;
-            }
-
-            $log = new ElementEditedLogEntry($parent);
-
-            // Compute new state: entities currently in the collection (after the change)
-            $newEntities = $parent->getAlternativeNameEntities();
-            usort($newEntities, static fn(AbstractAlternativeName $a, AbstractAlternativeName $b) => $a->getSortIndex() <=> $b->getSortIndex());
-            $newNames = array_map(static fn(AbstractAlternativeName $e) => $e->getName(), $newEntities);
-
-            // Compute old state: new – inserted + deleted; for updated entities use pre-change values from change set
-            $insertedOids = array_map('spl_object_id', $insertedByParent[$oid] ?? []);
-            $oldNamesMap = [];
-            foreach ($newEntities as $e) {
-                if (!in_array(spl_object_id($e), $insertedOids, true)) {
-                    $changeSet = $uow->getEntityChangeSet($e);
-                    $oldNamesMap[] = [
-                        'name'       => isset($changeSet['name'])       ? $changeSet['name'][0]       : $e->getName(),
-                        'sort_index' => isset($changeSet['sort_index']) ? $changeSet['sort_index'][0] : $e->getSortIndex(),
-                    ];
-                }
-            }
-            foreach ($deletedByParent[$oid] ?? [] as $e) {
-                $oldNamesMap[] = ['name' => $e->getName(), 'sort_index' => $e->getSortIndex()];
-            }
-            usort($oldNamesMap, static fn(array $a, array $b) => $a['sort_index'] <=> $b['sort_index']);
-            $oldNames = array_column($oldNamesMap, 'name');
-
-            if ($this->settings->saveOldData) {
-                $log->setOldData(['alternative_names' => $oldNames]);
-                if ($this->settings->saveNewData) {
-                    $log->setNewData(['alternative_names' => $newNames]);
-                }
-            } elseif ($this->settings->saveChangedFields) {
-                $log->setChangedFields(['alternative_names']);
-            }
-
-            if ($this->eventCommentHelper->isMessageSet()) {
-                $log->setComment($this->eventCommentHelper->getMessage());
-            }
-            if ($this->eventUndoHelper->isUndo()) {
-                $log->setUndoneEvent($this->eventUndoHelper->getUndoneEvent(), $this->eventUndoHelper->getMode());
-            }
-            $this->logger->logFromOnFlush($log);
         }
 
         /* Do not call $uow->computeChangeSets() in this function, only individual entities should be computed!
@@ -227,22 +147,7 @@ class EventLoggerListener
         $entity = $args->getObject();
         if ($this->validEntity($entity)) {
             $log = new ElementCreatedLogEntry($entity);
-            //Add user comment to log entry
-            if ($this->eventCommentHelper->isMessageSet()) {
-                $log->setComment($this->eventCommentHelper->getMessage());
-            }
-            if ($this->eventUndoHelper->isUndo()) {
-                $undoEvent = $this->eventUndoHelper->getUndoneEvent();
-
-                $log->setUndoneEvent($undoEvent, $this->eventUndoHelper->getMode());
-
-                if ($undoEvent instanceof ElementDeletedLogEntry && $undoEvent->getTargetClass() === $log->getTargetClass()) {
-                    $log->setTargetElementID($undoEvent->getTargetID());
-                }
-                if ($undoEvent instanceof CollectionElementDeleted && $undoEvent->getDeletedElementClass($this->entityConfigRegistry) ===$log->getTargetClass()) {
-                    $log->setTargetElementID($undoEvent->getDeletedElementID());
-                }
-            }
+            $this->addUserInput($log);
 
             $this->logger->log($log);
         }
@@ -258,8 +163,7 @@ class EventLoggerListener
             $em->flush();
         }
 
-        //Clear the message provided by user.
-        $this->eventCommentHelper->clearMessage();
+        //The comment provided by the user is kept, as it applies to everything that is saved by the request
         $this->eventUndoHelper->clearUndoneEvent();
     }
 
@@ -296,16 +200,40 @@ class EventLoggerListener
         return true;
     }
 
-    protected function logElementDeleted(AbstractDBElement $entity, EntityManagerInterface $em): void
+    /**
+     * Adds the comment of the user, and the event that is currently undone, to the log entry.
+     */
+    private function addUserInput(ElementCreatedLogEntry|ElementEditedLogEntry|ElementDeletedLogEntry $log): void
     {
-        $log = new ElementDeletedLogEntry($entity);
-        //Add user comment to log entry
         if ($this->eventCommentHelper->isMessageSet()) {
             $log->setComment($this->eventCommentHelper->getMessage());
         }
-        if ($this->eventUndoHelper->isUndo()) {
-            $log->setUndoneEvent($this->eventUndoHelper->getUndoneEvent(), $this->eventUndoHelper->getMode());
+        $this->eventUndoHelper->applyTo($log);
+    }
+
+    /**
+     * @param  string[]  $old_names
+     * @param  string[]  $new_names
+     */
+    private function logAlternativeNamesChanged(AbstractStructuralDBElement $element, array $old_names, array $new_names): void
+    {
+        $log = new ElementEditedLogEntry($element);
+        if ($this->settings->saveOldData) {
+            $log->setOldData(['alternative_names' => $old_names]);
+            if ($this->settings->saveNewData) {
+                $log->setNewData(['alternative_names' => $new_names]);
+            }
+        } elseif ($this->settings->saveChangedFields) {
+            $log->setChangedFields(['alternative_names']);
         }
+        $this->addUserInput($log);
+        $this->logger->logFromOnFlush($log);
+    }
+
+    protected function logElementDeleted(AbstractDBElement $entity, EntityManagerInterface $em): void
+    {
+        $log = new ElementDeletedLogEntry($entity);
+        $this->addUserInput($log);
         if ($this->settings->saveRemovedData) {
             //The 4th param is important here, as we delete the element...
             $this->saveChangeSet($entity, $log, $em, true);
@@ -322,26 +250,30 @@ class EventLoggerListener
         }
         $this->logger->logFromOnFlush($log);
 
-        //Check if we have to log CollectionElementDeleted entries
         if ($this->settings->saveOldData) {
-            $metadata = $em->getClassMetadata($entity::class);
-            $mappings = $metadata->getAssociationMappings();
-            //Check if class is whitelisted for CollectionElementDeleted entry
-            foreach (static::TRIGGER_ASSOCIATION_LOG_WHITELIST as $class => $whitelist) {
-                /** @var string $class */
-                if ($entity instanceof $class) {
-                    //Check names
-                    foreach ($mappings as $field => $mapping) {
-                        if (in_array($field, $whitelist, true)) {
-                            $changed = $this->propertyAccessor->getValue($entity, $field);
-                            $log = new CollectionElementDeleted($changed, $mapping['inversedBy'], $entity);
-                            if ($this->eventUndoHelper->isUndo()) {
-                                $log->setUndoneEvent($this->eventUndoHelper->getUndoneEvent(), $this->eventUndoHelper->getMode());
-                            }
-                            $this->logger->logFromOnFlush($log);
-                        }
-                    }
+            $this->logRemovalFromCollections($entity, $em);
+        }
+    }
+
+    /**
+     * Logs the deletion of the element for all elements, that had it in one of their collections.
+     */
+    private function logRemovalFromCollections(AbstractDBElement $entity, EntityManagerInterface $em): void
+    {
+        $mappings = $em->getClassMetadata($entity::class)->getAssociationMappings();
+        foreach (static::TRIGGER_ASSOCIATION_LOG_WHITELIST as $class => $fields) {
+            if (!$entity instanceof $class) {
+                continue;
+            }
+            foreach (array_intersect_key($mappings, array_flip($fields)) as $field => $mapping) {
+                $changed = $this->propertyAccessor->getValue($entity, $field);
+                //The element could have already been detached from its owner
+                if (!$changed instanceof AbstractDBElement) {
+                    continue;
                 }
+                $log = new CollectionElementDeleted($changed, $mapping['inversedBy'], $entity);
+                $this->eventUndoHelper->applyTo($log);
+                $this->logger->logFromOnFlush($log);
             }
         }
     }
@@ -372,13 +304,7 @@ class EventLoggerListener
             $changed_fields = array_diff($changed_fields, ['lastModified']);
             $log->setChangedFields($changed_fields);
         }
-        //Add user comment to log entry
-        if ($this->eventCommentHelper->isMessageSet()) {
-            $log->setComment($this->eventCommentHelper->getMessage());
-        }
-        if ($this->eventUndoHelper->isUndo()) {
-            $log->setUndoneEvent($this->eventUndoHelper->getUndoneEvent(), $this->eventUndoHelper->getMode());
-        }
+        $this->addUserInput($log);
         $this->logger->logFromOnFlush($log);
     }
 
@@ -430,6 +356,12 @@ class EventLoggerListener
 
         if ($element_deleted) { //If the element was deleted we can use getOriginalData to save its content
             $old_data = $uow->getOriginalEntityData($entity);
+            //If the element was changed too, the original data already contains the new values, which were never saved
+            foreach ($uow->getEntityChangeSet($entity) as $field => $change) {
+                if (is_array($change)) {
+                    $old_data[$field] = $change[0];
+                }
+            }
             //The tags are not part of the original data, as they are stored in a table of their own
             if ($entity instanceof Part) {
                 $old_data['tags'] = $entity->getTags();
@@ -449,10 +381,10 @@ class EventLoggerListener
         }
         $old_data = $this->filterFieldRestrictions($entity, $old_data);
 
-        //Restrict length of string fields, to save memory...
-        $old_data = $this->fieldLengthRestrict($old_data);
-
+        //Do not restrict the length of the old data, otherwise long texts would be cut off when undoing the change
         $logEntry->setOldData($old_data);
+        //Older versions cut off long texts here, which can not be told from the entry otherwise
+        $logEntry->markOldDataComplete();
 
         if ($new_data !== [] && $new_data !== null) {
             $new_data = $this->filterFieldRestrictions($entity, $new_data);

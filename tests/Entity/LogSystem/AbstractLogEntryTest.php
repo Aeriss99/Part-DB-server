@@ -64,7 +64,7 @@ final class AbstractLogEntryTest extends TestCase
 {
     public function testSetGetTarget(): void
     {
-        $part = $this->createMock(Part::class);
+        $part = $this->createStub(Part::class);
         $part->method('getID')->willReturn(10);
 
         $log = new class() extends AbstractLogEntry {
@@ -133,5 +133,12 @@ final class AbstractLogEntryTest extends TestCase
         $uuid = Uuid::v7();
         $log->setTransactionId($uuid);
         $this->assertSame($uuid, $log->getTransactionId());
+    }
+
+    public function testSetLevelString(): void
+    {
+        $log = new UserLoginLogEntry('127.0.0.1');
+        $log->setLevelString('error');
+        $this->assertSame('error', $log->getLevelString());
     }
 }

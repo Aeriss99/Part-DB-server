@@ -37,6 +37,16 @@ php -d xdebug.mode=off bin/phpunit <test file>
 
 Xdebug is installed in this environment and adds significant overhead. Always pass `-d xdebug.mode=off` unless you specifically need step-debugging or coverage — it typically cuts test time by 50–70%.
 
+To run the whole test suite, use ParaTest, which is several times faster than a sequential PHPUnit run:
+
+```bash
+make test-parallel
+```
+
+Each ParaTest worker (identified by `TEST_TOKEN`) gets its own copy of the SQLite test database and its own application cache
+directory. Tests must therefore not depend on other tests or on the execution order, and files they write to shared places
+need unique names.
+
 With Docker:
 
 ```bash
