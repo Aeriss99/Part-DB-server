@@ -1,0 +1,4 @@
+# Each ParaTest worker (identified by TEST_TOKEN) uses its own database, so they must not share the application cache
+framework:
+    cache:
+        directory: '%kernel.share_dir%/pools/app%env(default::TEST_TOKEN)%'

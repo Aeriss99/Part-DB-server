@@ -293,6 +293,33 @@ To run phpunit testing:
 docker compose -f compose.dev.yaml run --rm partdb php bin/phpunit <test file>
 ```
 
+### Running the whole test suite
+
+Without Docker, the test environment (database and fixtures) is set up with `make test-setup`. Afterwards the tests can be
+run with:
+
+```bash
+make test-run       # sequentially with PHPUnit
+make test-parallel  # in parallel with ParaTest, several times faster
+```
+
+`make test-parallel` uses 8 worker processes by default, which can be changed with `PARATEST_PROCESSES`:
+
+```bash
+make test-parallel PARATEST_PROCESSES=4
+```
+
+Each worker is identified by the `TEST_TOKEN` environment variable set by ParaTest:
+
+* With SQLite, every worker works on its own copy of the test database (`var/app_test_paratest<token>.db`), which is
+  created from `var/app_test.db` in `tests/bootstrap.php`. With MySQL or PostgreSQL, the database name gets the token as
+  suffix (see `config/packages/doctrine.yaml`), so these databases have to be set up for every worker yourself.
+* Every worker has its own application cache directory (see `config/packages/test/cache.yaml`).
+
+Tests must not depend on other tests or on the execution order. Files written to shared places (like `public/media`) need
+unique names, otherwise the workers interfere with each other.
+
+### Code coverage
 
 To run code coverage test:
 

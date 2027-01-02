@@ -1,7 +1,7 @@
 # PartDB Makefile for Test Environment Management
 
 .PHONY: help deps-install lint format format-check test coverage pre-commit all test-typecheck \
-test-setup test-clean test-db-create test-db-migrate test-cache-clear test-fixtures test-run test-reset \
+test-setup test-clean test-db-create test-db-migrate test-cache-clear test-fixtures test-run test-parallel test-reset \
 section-dev dev-setup dev-clean dev-db-create dev-db-migrate dev-cache-clear dev-warmup dev-reset
 
 # Default target
@@ -23,7 +23,7 @@ test-setup: test-clean test-db-create test-db-migrate test-fixtures ## Complete 
 test-clean: ## Clean test cache and database files
 	@echo "🧹 Cleaning test environment..."
 	rm -rf var/cache/test
-	rm -f var/app_test.db
+	rm -f var/app_test.db var/app_test_paratest*.db
 	@echo "✅ Test environment cleaned"
 
 # Create test database
@@ -50,7 +50,13 @@ test-fixtures: ## Load test fixtures
 # Run PHPUnit tests
 test-run: ## Run PHPUnit tests
 	@echo "🧪 Running tests..."
-	php -d xdebug.mode=off bin/phpunit
+	php -d xdebug.mode=off -d opcache.enable_cli=1 bin/phpunit
+
+# Run PHPUnit tests in parallel, each worker uses its own copy of the test database
+PARATEST_PROCESSES ?= 8
+test-parallel: ## Run PHPUnit tests in parallel
+	@echo "🧪 Running tests in parallel..."
+	php -d xdebug.mode=off vendor/bin/paratest -p$(PARATEST_PROCESSES) --passthru-php="'-d' 'xdebug.mode=off' '-d' 'opcache.enable_cli=1'"
 
 # Quick test reset (clean + migrate + fixtures, skip DB creation)
 test-reset: test-cache-clear test-db-migrate test-fixtures

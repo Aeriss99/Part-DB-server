@@ -147,6 +147,7 @@
     },
     "require-dev": {
         "api-platform/test": "^5.1",
+        "brianium/paratest": "^7.31",
         "dama/doctrine-test-bundle": "^v8.0.0",
         "doctrine/doctrine-fixtures-bundle": "^4.0.0",
         "ekino/phpstan-banned-code": "^v3.0.0",
