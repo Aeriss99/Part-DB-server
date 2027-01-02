@@ -50,7 +50,7 @@ test-fixtures: ## Load test fixtures
 # Run PHPUnit tests
 test-run: ## Run PHPUnit tests
 	@echo "🧪 Running tests..."
-	php bin/phpunit
+	php -d xdebug.mode=off bin/phpunit
 
 # Quick test reset (clean + migrate + fixtures, skip DB creation)
 test-reset: test-cache-clear test-db-migrate test-fixtures
@@ -88,4 +88,4 @@ dev-warmup: ## Warm up development cache
 	COMPOSER_MEMORY_LIMIT=-1 php -d memory_limit=1G bin/console cache:warmup --env dev -n
 
 dev-reset: dev-cache-clear dev-db-migrate ## Quick development reset (cache clear + migrate)
-	@echo "✅ Development environment reset complete!" 
+	@echo "✅ Development environment reset complete!"
