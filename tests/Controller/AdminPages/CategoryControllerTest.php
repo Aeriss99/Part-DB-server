@@ -23,12 +23,12 @@ declare(strict_types=1);
 namespace App\Tests\Controller\AdminPages;
 
 use PHPUnit\Framework\Attributes\Group;
-use App\Entity\Parts\StorageLocation;
+use App\Entity\Parts\Category;
 
 #[Group('slow')]
 #[Group('DB')]
-final class StorelocationController extends AbstractAdminController
+final class CategoryControllerTest extends AbstractAdminController
 {
-    protected static string $base_path = '/en/store_location';
-    protected static string $entity_class = StorageLocation::class;
+    protected static string $base_path = '/en/category';
+    protected static string $entity_class = Category::class;
 }

@@ -48,7 +48,7 @@ use App\Entity\LabelSystem\LabelProfile;
 use App\Entity\UserSystem\User;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 
-final class LabelProfileController extends AbstractAdminController
+final class LabelProfileControllerTest extends AbstractAdminController
 {
     protected static string $base_path = '/en/label_profile';
     protected static string $entity_class = LabelProfile::class;

@@ -23,12 +23,12 @@ declare(strict_types=1);
 namespace App\Tests\Controller\AdminPages;
 
 use PHPUnit\Framework\Attributes\Group;
-use App\Entity\Parts\Category;
+use App\Entity\Attachments\AttachmentType;
 
 #[Group('slow')]
 #[Group('DB')]
-final class CategoryController extends AbstractAdminController
+final class AttachmentTypeControllerTest extends AbstractAdminController
 {
-    protected static string $base_path = '/en/category';
-    protected static string $entity_class = Category::class;
+    protected static string $base_path = '/en/attachment_type';
+    protected static string $entity_class = AttachmentType::class;
 }

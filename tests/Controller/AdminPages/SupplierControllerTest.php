@@ -23,12 +23,12 @@ declare(strict_types=1);
 namespace App\Tests\Controller\AdminPages;
 
 use PHPUnit\Framework\Attributes\Group;
-use App\Entity\Parts\Footprint;
+use App\Entity\Parts\Supplier;
 
 #[Group('slow')]
 #[Group('DB')]
-final class FootprintController extends AbstractAdminController
+final class SupplierControllerTest extends AbstractAdminController
 {
-    protected static string $base_path = '/en/footprint';
-    protected static string $entity_class = Footprint::class;
+    protected static string $base_path = '/en/supplier';
+    protected static string $entity_class = Supplier::class;
 }

@@ -23,12 +23,12 @@ declare(strict_types=1);
 namespace App\Tests\Controller\AdminPages;
 
 use PHPUnit\Framework\Attributes\Group;
-use App\Entity\Parts\Supplier;
+use App\Entity\Parts\Manufacturer;
 
 #[Group('slow')]
 #[Group('DB')]
-final class SupplierController extends AbstractAdminController
+final class ManufacturerControllerTest extends AbstractAdminController
 {
-    protected static string $base_path = '/en/supplier';
-    protected static string $entity_class = Supplier::class;
+    protected static string $base_path = '/en/manufacturer';
+    protected static string $entity_class = Manufacturer::class;
 }
