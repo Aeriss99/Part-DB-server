@@ -22,6 +22,8 @@ declare(strict_types=1);
 
 namespace App\Tests\Services\ImportExportSystem;
 
+use App\Services\ImportExportSystem\EntityExporter;
+use App\Entity\Parameters\ProjectParameter;
 use Symfony\Component\Serializer\Exception\NotNormalizableValueException;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -758,5 +760,28 @@ EOT;
         $part = $results[0] ?? array_first($errors)['entity'];
         $this->assertFalse($part->getEdaInfo()->getExcludeFromBom());
         $this->assertTrue($part->getEdaInfo()->getVisibility());
+    }
+
+    public function testProjectParametersAreExportedAndImported(): void
+    {
+        $project = new Project();
+        $project->setName('Project with parameters');
+        $project->addParameter((new ProjectParameter())->setName('Supply voltage')->setGroup('Power')->setValueTypical(3.3)->setUnit('V'));
+
+        $json = self::getContainer()->get(EntityExporter::class)->exportEntities($project, ['format' => 'json', 'level' => 'full']);
+
+        $errors = [];
+        $results = $this->service->importString($json, ['class' => Project::class, 'format' => 'json'], $errors);
+        $this->assertCount(0, $errors);
+        $this->assertCount(1, $results);
+
+        $parameters = $results[0]->getParameters();
+        $this->assertCount(1, $parameters);
+        $this->assertInstanceOf(ProjectParameter::class, $parameters[0]);
+        $this->assertSame($results[0], $parameters[0]->getElement());
+        $this->assertSame('Supply voltage', $parameters[0]->getName());
+        $this->assertSame('Power', $parameters[0]->getGroup());
+        $this->assertEqualsWithDelta(3.3, $parameters[0]->getValueTypical(), 0.0001);
+        $this->assertSame('V', $parameters[0]->getUnit());
     }
 }

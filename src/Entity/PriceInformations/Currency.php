@@ -68,7 +68,7 @@ use Symfony\Component\Validator\Constraints as Assert;
  * @extends AbstractStructuralDBElement<CurrencyAttachment, CurrencyParameter, CurrencyAlternativeName>
  */
 #[EntityConfig(routeBase: 'currency', icon: 'fa-coins')]
-#[AdminCrud(formClass: CurrencyAdminForm::class, extensionClass: CurrencyAdminExtension::class, showAlternativeNames: false)]
+#[AdminCrud(formClass: CurrencyAdminForm::class, extensionClass: CurrencyAdminExtension::class, showParametersTab: false, showAlternativeNames: false)]
 #[UniqueEntity('iso_code')]
 #[ORM\Entity(repositoryClass: CurrencyRepository::class)]
 #[ORM\Table(name: 'currencies')]
