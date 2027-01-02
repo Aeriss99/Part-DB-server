@@ -45,6 +45,7 @@ use App\ApiPlatform\Filter\TagFilter;
 use App\ApiPlatform\OrderdetailPropertyNameConverter;
 use App\Entity\Attachments\Attachment;
 use App\Entity\Attachments\AttachmentContainingDBElement;
+use App\Entity\Contracts\HasParametersInterface;
 use App\Entity\Attachments\PartAttachment;
 use App\Entity\Attribute\EntityConfig;
 use App\Entity\Base\AbstractDBElement;
@@ -300,7 +301,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
 #[QueryParameter(key: ':property', filter: new DateFilter(), properties: ['addedDate', 'lastModified'], filterContext: DateFilterInterface::EXCLUDE_NULL)]
 #[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['name', 'id', 'addedDate', 'lastModified'])]
 #[DiscriminatorMapType('part', class: AbstractDBElement::class)]
-class Part extends AttachmentContainingDBElement
+class Part extends AttachmentContainingDBElement implements HasParametersInterface
 {
     use AdvancedPropertyTrait;
     //use MasterAttachmentTrait;
@@ -409,12 +410,7 @@ class Part extends AttachmentContainingDBElement
                 $this->addOrderdetail(clone $orderdetail);
             }
 
-            //Deep clone parameters
-            $parameters = $this->parameters;
-            $this->parameters = new ArrayCollection();
-            foreach ($parameters as $parameter) {
-                $this->addParameter(clone $parameter);
-            }
+            $this->cloneParameters();
 
             //Deep clone the owned part associations (the owned ones make not much sense without the owner)
             $ownedAssociations = $this->associated_parts_as_owner;

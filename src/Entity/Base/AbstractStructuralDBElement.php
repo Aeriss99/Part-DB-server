@@ -24,6 +24,7 @@ namespace App\Entity\Base;
 
 use App\Entity\Attachments\Attachment;
 use App\Entity\AlternativeNames\AbstractAlternativeName;
+use App\Entity\Contracts\HasParametersInterface;
 use App\Entity\Parameters\AbstractParameter;
 use App\Repository\StructuralDBElementRepository;
 use App\EntityListeners\TreeCacheInvalidationListener;
@@ -65,7 +66,7 @@ use Symfony\Component\Serializer\Attribute\Groups;
 #[UniqueEntity(fields: ['name', 'parent'], message: 'structural.entity.unique_name', ignoreNull: false)]
 #[ORM\MappedSuperclass(repositoryClass: StructuralDBElementRepository::class)]
 #[ORM\EntityListeners([TreeCacheInvalidationListener::class])]
-abstract class AbstractStructuralDBElement extends AttachmentContainingDBElement
+abstract class AbstractStructuralDBElement extends AttachmentContainingDBElement implements HasParametersInterface
 {
     use ParametersTrait;
 
@@ -147,12 +148,7 @@ abstract class AbstractStructuralDBElement extends AttachmentContainingDBElement
     public function __clone()
     {
         if ($this->id) {
-            //Deep clone parameters
-            $parameters = $this->parameters;
-            $this->parameters = new ArrayCollection();
-            foreach ($parameters as $parameter) {
-                $this->addParameter(clone $parameter);
-            }
+            $this->cloneParameters();
 
             //Deep clone alternative names, otherwise changing them on the clone would change the original element
             $alternative_names = $this->alternative_names;

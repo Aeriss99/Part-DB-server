@@ -26,9 +26,8 @@ namespace App\Services\EntityMergers\Mergers;
 use App\Entity\Attachments\Attachment;
 use App\Entity\Attachments\AttachmentContainingDBElement;
 use App\Entity\Base\AbstractNamedDBElement;
-use App\Entity\Base\AbstractStructuralDBElement;
+use App\Entity\Contracts\HasParametersInterface;
 use App\Entity\Parameters\AbstractParameter;
-use App\Entity\Parts\Part;
 use Doctrine\Common\Collections\Collection;
 use Symfony\Component\PropertyAccess\PropertyAccessorInterface;
 use Symfony\Contracts\Service\Attribute\Required;
@@ -274,11 +273,11 @@ trait EntityMergerHelperTrait
 
     /**
      * Merge the parameters from the target and the other entity.
-     * @param  AbstractStructuralDBElement|Part  $target
-     * @param  AbstractStructuralDBElement|Part  $other
+     * @param  HasParametersInterface  $target
+     * @param  HasParametersInterface  $other
      * @return object
      */
-    protected function mergeParameters(AbstractStructuralDBElement|Part $target, AbstractStructuralDBElement|Part $other): object
+    protected function mergeParameters(HasParametersInterface $target, HasParametersInterface $other): object
     {
         return $this->mergeCollections($target, $other, 'parameters', function (AbstractParameter $t, AbstractParameter $o): bool {
             //A parameter is identified by its name and group, because that is what makes it unique on an
