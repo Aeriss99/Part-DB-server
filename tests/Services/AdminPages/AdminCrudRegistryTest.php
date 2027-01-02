@@ -78,6 +78,14 @@ class AdminCrudRegistryTest extends KernelTestCase
         self::assertFalse($config->showParametersTab());
     }
 
+    public function testParametersTabIsHiddenForCurrenciesAndGroups(): void
+    {
+        foreach ([Currency::class, Group::class] as $class) {
+            self::assertFalse($this->registry->getConfig($class)->showParametersTab());
+        }
+        self::assertTrue($this->registry->getConfig(Project::class)->showParametersTab());
+    }
+
     public function testUserHasNoParameters(): void
     {
         $config = $this->registry->getConfig(User::class);

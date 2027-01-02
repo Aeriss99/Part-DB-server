@@ -39,6 +39,13 @@ There you can also find the option to set up Two-Factor Authentication methods l
 highly recommended (especially if you have admin permissions) to increase the security of your account. (Two-factor authentication 
 can even be enforced for all members of a user group)
 
+Security keys and passkeys can also replace your password, if an administrator has allowed this in the system settings
+(Security -> Allow login without a password). It is disabled by default. To use it, select "Use this key to log in without a password"
+when you register the key, or allow it later for an existing key in the user settings. Afterwards you can use the
+"Log in with a security key or passkey" button on the login page. No additional second factor is requested then, as the key
+itself has to verify you with a PIN, fingerprint or similar. This is not available for users which log in via SSO, and
+requires that Part-DB is accessed via HTTPS.
+
 In the user settings panel, you can change account info like your username, your first and last name (which will be
 shown alongside your username to identify you better), department information, and your email address. The email address
 is used to send password reset mails if your system is configured to use this.
@@ -78,8 +85,19 @@ the group a user has (if no group is chosen, it equals forbid)
 ### Anonymous user
 
 The `anonymous` user is special, as its settings and permissions are used for everybody who is not logged in. By default,
-the anonymous user has read capabilities for your parts. If your Part-DB instance is publicly available you maybe want
-to restrict the permissions.
+the anonymous user has no permissions, so everybody has to log in before they can see anything.
+
+If you want to allow access without login (e.g. in a trusted network), edit the `anonymous` user and assign it to the
+`readonly` group, or give it only the permissions you want. Keep in mind that everybody who can reach your Part-DB
+instance gets these permissions.
+
+To turn off all access without login, without changing the permissions, disable the `anonymous` user (`User disabled` in
+the password tab of the user, or `php bin/console partdb:users:enable --disable anonymous`).
+
+{: .note }
+> Installations which were created with a Part-DB version before 3.0 gave the anonymous user read access by default (via
+> the `readonly` group). This is not changed by an update, so check the permissions of the `anonymous` user, if you do not
+> want that.
 
 ### Groups
 

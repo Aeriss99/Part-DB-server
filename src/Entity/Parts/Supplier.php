@@ -24,11 +24,12 @@ namespace App\Entity\Parts;
 
 use ApiPlatform\Doctrine\Common\Filter\DateFilterInterface;
 use ApiPlatform\Doctrine\Orm\Filter\DateFilter;
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Metadata\ApiFilter;
 use ApiPlatform\Metadata\ApiProperty;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
+use ApiPlatform\Metadata\QueryParameter;
+use App\ApiPlatform\Filter\MultiSortFilter;
+use App\Entity\Base\AbstractDBElement;
 use App\State\StructuralElementRemoveProcessor;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
@@ -72,6 +73,7 @@ use Brick\Math\BigDecimal;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 use SortDirection;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 
@@ -137,7 +139,7 @@ use Symfony\Component\Validator\Constraints as Assert;
         'update_supplier' => new McpTool(
             title: 'Update an existing supplier',
             description: 'Update an existing supplier by its database ID. Only the fields you actually provide are changed; any field you omit is left completely untouched.',
-            annotations: ['readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => false, 'openWorldHint' => false],
+            annotations: ['readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => false, 'openWorldHint' => false],
             normalizationContext: ['groups' => ['supplier:read', 'company:read', 'api:basic:read']],
             security: 'is_granted("@suppliers.edit")',
             input: UpdateStructuralElementInput::class,
@@ -157,10 +159,11 @@ use Symfony\Component\Validator\Constraints as Assert;
         ),
     ],
 )]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(LikeFilter::class, properties: ["name", "comment"])]
-#[ApiFilter(DateFilter::class, strategy: DateFilterInterface::EXCLUDE_NULL)]
-#[ApiFilter(OrderFilter::class, properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[QueryParameter(key: 'properties', filter: new PropertyFilter())]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['name', 'comment'])]
+#[QueryParameter(key: ':property', filter: new DateFilter(), properties: ['addedDate', 'lastModified'], filterContext: DateFilterInterface::EXCLUDE_NULL)]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[DiscriminatorMapType('supplier', class: AbstractDBElement::class)]
 class Supplier extends AbstractCompany
 {
     #[ORM\OneToMany(targetEntity: self::class, mappedBy: 'parent')]
@@ -222,7 +225,7 @@ class Supplier extends AbstractCompany
     protected Collection $parameters;
 
     #[ORM\OneToMany(targetEntity: SupplierAlternativeName::class, mappedBy: 'element', cascade: ['persist', 'remove'], orphanRemoval: true)]
-    #[ORM\OrderBy(['sort_index' => 'ASC', 'name' => 'ASC'])]
+    #[ORM\OrderBy(['sort_index' => SortDirection::Ascending, 'name' => SortDirection::Ascending])]
     protected Collection $alternative_names;
 
     /**
@@ -262,10 +265,13 @@ class Supplier extends AbstractCompany
     {
         if (!$shipping_costs instanceof BigDecimal) {
             $this->shipping_costs = null;
+
+            return $this;
         }
 
         //Only change the object, if the value changes, so that doctrine does not detect it as changed.
-        if ((string) $shipping_costs !== (string) $this->shipping_costs) {
+        //Compare the values and not the strings, as SQLite returns numbers without trailing zeros (0.1 instead of 0.10000)
+        if ($this->shipping_costs === null || !$shipping_costs->isEqualTo($this->shipping_costs)) {
             $this->shipping_costs = $shipping_costs;
         }
 

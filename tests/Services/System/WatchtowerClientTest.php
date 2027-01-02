@@ -25,6 +25,7 @@ namespace App\Tests\Services\System;
 use App\Services\System\WatchtowerClient;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use Symfony\Component\HttpClient\Exception\TimeoutException;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 
@@ -33,7 +34,7 @@ final class WatchtowerClientTest extends TestCase
     private function createClient(string $url = 'http://watchtower:8080', string $token = 'test-token', ?HttpClientInterface $httpClient = null): WatchtowerClient
     {
         return new WatchtowerClient(
-            $httpClient ?? $this->createMock(HttpClientInterface::class),
+            $httpClient ?? $this->createStub(HttpClientInterface::class),
             new NullLogger(),
             $url,
             $token,
@@ -72,7 +73,7 @@ final class WatchtowerClientTest extends TestCase
 
     public function testIsAvailableReturnsTrueOnSuccessResponse(): void
     {
-        $response = $this->createMock(ResponseInterface::class);
+        $response = $this->createStub(ResponseInterface::class);
         $response->method('getStatusCode')->willReturn(200);
 
         $httpClient = $this->createMock(HttpClientInterface::class);
@@ -90,10 +91,10 @@ final class WatchtowerClientTest extends TestCase
 
     public function testIsAvailableReturnsTrueOn401(): void
     {
-        $response = $this->createMock(ResponseInterface::class);
+        $response = $this->createStub(ResponseInterface::class);
         $response->method('getStatusCode')->willReturn(401);
 
-        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient = $this->createStub(HttpClientInterface::class);
         $httpClient->method('request')->willReturn($response);
 
         $client = $this->createClient('http://watchtower:8080', 'test-token', $httpClient);
@@ -102,10 +103,10 @@ final class WatchtowerClientTest extends TestCase
 
     public function testIsAvailableReturnsFalseOn500(): void
     {
-        $response = $this->createMock(ResponseInterface::class);
+        $response = $this->createStub(ResponseInterface::class);
         $response->method('getStatusCode')->willReturn(500);
 
-        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient = $this->createStub(HttpClientInterface::class);
         $httpClient->method('request')->willReturn($response);
 
         $client = $this->createClient('http://watchtower:8080', 'test-token', $httpClient);
@@ -114,7 +115,7 @@ final class WatchtowerClientTest extends TestCase
 
     public function testIsAvailableReturnsFalseOnException(): void
     {
-        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient = $this->createStub(HttpClientInterface::class);
         $httpClient->method('request')->willThrowException(new \RuntimeException('Connection refused'));
 
         $client = $this->createClient('http://watchtower:8080', 'test-token', $httpClient);
@@ -131,7 +132,7 @@ final class WatchtowerClientTest extends TestCase
 
     public function testTriggerUpdateReturnsTrueOnSuccess(): void
     {
-        $response = $this->createMock(ResponseInterface::class);
+        $response = $this->createStub(ResponseInterface::class);
         $response->method('getStatusCode')->willReturn(200);
 
         $httpClient = $this->createMock(HttpClientInterface::class);
@@ -139,6 +140,7 @@ final class WatchtowerClientTest extends TestCase
             ->method('request')
             ->with('POST', 'http://watchtower:8080/v1/update', $this->callback(function (array $options) {
                 return $options['headers']['Authorization'] === 'Bearer test-token'
+                    && $options['query'] === ['async' => 'true']
                     && $options['timeout'] === 10;
             }))
             ->willReturn($response);
@@ -149,10 +151,10 @@ final class WatchtowerClientTest extends TestCase
 
     public function testTriggerUpdateReturnsTrueOn202(): void
     {
-        $response = $this->createMock(ResponseInterface::class);
+        $response = $this->createStub(ResponseInterface::class);
         $response->method('getStatusCode')->willReturn(202);
 
-        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient = $this->createStub(HttpClientInterface::class);
         $httpClient->method('request')->willReturn($response);
 
         $client = $this->createClient('http://watchtower:8080', 'test-token', $httpClient);
@@ -161,10 +163,10 @@ final class WatchtowerClientTest extends TestCase
 
     public function testTriggerUpdateReturnsFalseOnServerError(): void
     {
-        $response = $this->createMock(ResponseInterface::class);
+        $response = $this->createStub(ResponseInterface::class);
         $response->method('getStatusCode')->willReturn(500);
 
-        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient = $this->createStub(HttpClientInterface::class);
         $httpClient->method('request')->willReturn($response);
 
         $client = $this->createClient('http://watchtower:8080', 'test-token', $httpClient);
@@ -173,16 +175,29 @@ final class WatchtowerClientTest extends TestCase
 
     public function testTriggerUpdateReturnsFalseOnException(): void
     {
-        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient = $this->createStub(HttpClientInterface::class);
         $httpClient->method('request')->willThrowException(new \RuntimeException('Network error'));
 
         $client = $this->createClient('http://watchtower:8080', 'test-token', $httpClient);
         $this->assertFalse($client->triggerUpdate());
     }
 
+    public function testTimeoutAfterTriggeringTheUpdateIsNoFailure(): void
+    {
+        //Older versions of Watchtower only answer after the update is finished
+        $response = $this->createStub(ResponseInterface::class);
+        $response->method('getStatusCode')->willThrowException(new TimeoutException('Idle timeout reached'));
+
+        $httpClient = $this->createStub(HttpClientInterface::class);
+        $httpClient->method('request')->willReturn($response);
+
+        $client = $this->createClient('http://watchtower:8080', 'test-token', $httpClient);
+        $this->assertTrue($client->triggerUpdate());
+    }
+
     public function testUrlTrailingSlashIsNormalized(): void
     {
-        $response = $this->createMock(ResponseInterface::class);
+        $response = $this->createStub(ResponseInterface::class);
         $response->method('getStatusCode')->willReturn(200);
 
         $httpClient = $this->createMock(HttpClientInterface::class);

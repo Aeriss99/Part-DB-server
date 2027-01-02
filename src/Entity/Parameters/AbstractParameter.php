@@ -41,18 +41,22 @@ declare(strict_types=1);
 
 namespace App\Entity\Parameters;
 
+use App\Validator\Constraints\FiniteNumber;
 use ApiPlatform\Doctrine\Common\Filter\DateFilterInterface;
+use ApiPlatform\Doctrine\Orm\Filter\ComparisonFilter;
 use ApiPlatform\Doctrine\Orm\Filter\DateFilter;
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Doctrine\Orm\Filter\RangeFilter;
-use ApiPlatform\Metadata\ApiFilter;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
+use ApiPlatform\Metadata\GetCollection;
 use ApiPlatform\Metadata\Patch;
 use ApiPlatform\Metadata\Post;
+use ApiPlatform\Metadata\QueryParameter;
 use App\ApiPlatform\Filter\LikeFilter;
+use App\ApiPlatform\Filter\MultiSortFilter;
+use App\ApiPlatform\Filter\NumericFilter;
 use App\Repository\ParameterRepository;
+use App\State\PreloadElementsCollectionProvider;
 use App\Validator\Constraints\UniqueEntityIgnoringOrphans;
 use App\Validator\UniqueValidatableInterface;
 use Doctrine\DBAL\Types\Types;
@@ -61,6 +65,7 @@ use App\Entity\Base\AbstractNamedDBElement;
 use Doctrine\ORM\Mapping as ORM;
 use InvalidArgumentException;
 use LogicException;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Serializer\Attribute\SerializedName;
 use Symfony\Component\Serializer\Attribute\DiscriminatorMap;
@@ -84,6 +89,8 @@ use function sprintf;
     shortName: 'Parameter',
     operations: [
         new Get(security: 'is_granted("read", object)'),
+        //The result only contains the parameters the user can read, see ReadableParametersExtension
+        new GetCollection(provider: PreloadElementsCollectionProvider::class),
         new Post(securityPostDenormalize: 'is_granted("create", object)'),
         new Patch(security: 'is_granted("edit", object)'),
         new Delete(security: 'is_granted("delete", object)'),
@@ -93,24 +100,16 @@ use function sprintf;
     normalizationContext: ['groups' => ['parameter:read', 'parameter:read:standalone',  'api:basic:read'], 'openapi_definition_name' => 'Standalone-Read'],
     denormalizationContext: ['groups' => ['parameter:write', 'parameter:write:standalone', 'api:basic:write'], 'openapi_definition_name' => 'Standalone-Write'],
 )]
-#[ApiFilter(LikeFilter::class, properties: ["name", "symbol", "unit", "group", "value_text"])]
-#[ApiFilter(DateFilter::class, strategy: DateFilterInterface::EXCLUDE_NULL)]
-#[ApiFilter(RangeFilter::class, properties: ["value_min", "value_typical", "value_max"])]
-#[ApiFilter(OrderFilter::class, properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['name', 'symbol', 'unit', 'group', 'value_text'])]
+#[QueryParameter(key: ':property', filter: new DateFilter(), properties: ['lastModified', 'addedDate'], filterContext: DateFilterInterface::EXCLUDE_NULL)]
+#[QueryParameter(key: ':property', filter: new ComparisonFilter(new NumericFilter()), properties: ['value_min', 'value_typical', 'value_max'])]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['name', 'id', 'addedDate', 'lastModified'])]
 //This discriminator map is required for API platform to know which class to use for deserialization, when creating a new parameter.
-#[DiscriminatorMap(typeProperty: '_type', mapping: self::API_DISCRIMINATOR_MAP)]
+#[DiscriminatorMap(typeProperty: '_type')]
 #[UniqueEntityIgnoringOrphans(fields: ['name', 'group', 'element'], ownerField: 'element')]
+#[DiscriminatorMapType('parameter', class: AbstractDBElement::class)]
 abstract class AbstractParameter extends AbstractNamedDBElement implements UniqueValidatableInterface
 {
-
-    /*
-     * The discriminator map used for API platform. The key should be the same as the api platform short type (the @type JSONLD field).
-     */
-    private const API_DISCRIMINATOR_MAP = ["Part" => PartParameter::class,
-        "AttachmentType" => AttachmentTypeParameter::class, "Category" => CategoryParameter::class, "Currency" => CurrencyParameter::class,
-        "Project" => ProjectParameter::class, "Footprint" => FootprintParameter::class, "Group" => GroupParameter::class,
-        "Manufacturer" => ManufacturerParameter::class, "MeasurementUnit" => MeasurementUnitParameter::class,
-        "StorageLocation" => StorageLocationParameter::class, "Supplier" => SupplierParameter::class, "PartCustomState" => PartCustomStateParameter::class, "Tag" => TagParameter::class];
 
     /**
      * @var string The class of the element that can be passed to this attachment. Must be overridden in subclasses.
@@ -128,6 +127,7 @@ abstract class AbstractParameter extends AbstractNamedDBElement implements Uniqu
     /**
      * @var float|null the guaranteed minimum value of this property
      */
+    #[FiniteNumber]
     #[Assert\Type(['float', 'null'])]
     #[Assert\LessThanOrEqual(propertyPath: 'value_typical', message: 'parameters.validator.min_lesser_typical')]
     #[Assert\LessThan(propertyPath: 'value_max', message: 'parameters.validator.min_lesser_max')]
@@ -138,6 +138,7 @@ abstract class AbstractParameter extends AbstractNamedDBElement implements Uniqu
     /**
      * @var float|null the typical value of this property
      */
+    #[FiniteNumber]
     #[Assert\Type(['null', 'float'])]
     #[Groups(['full', 'parameter:read', 'parameter:write', 'import'])]
     #[ORM\Column(type: Types::FLOAT, nullable: true)]
@@ -146,6 +147,7 @@ abstract class AbstractParameter extends AbstractNamedDBElement implements Uniqu
     /**
      * @var float|null the maximum value of this property
      */
+    #[FiniteNumber]
     #[Assert\Type(['float', 'null'])]
     #[Assert\GreaterThanOrEqual(propertyPath: 'value_typical', message: 'parameters.validator.max_greater_typical')]
     #[Groups(['full', 'parameter:read', 'parameter:write', 'import'])]

@@ -26,6 +26,7 @@ use App\Entity\Attachments\Attachment;
 use App\Entity\Attachments\PartAttachment;
 use App\Entity\Parts\Category;
 use App\Entity\Parts\Part;
+use App\Entity\PriceInformations\Currency;
 use App\Entity\UserSystem\Group;
 use App\Entity\UserSystem\User;
 use App\Repository\DBElementRepository;
@@ -79,6 +80,26 @@ final class DBElementRepositoryTest extends KernelTestCase
         $this->assertSame(999999, $noread_user->getId());
     }
 
+    /**
+     * PostgreSQL generates the IDs independently of the ones that are used in the table.
+     */
+    public function testChangedIDIsNotUsedForNewElements(): void
+    {
+        $create = function (string $name): Currency {
+            $currency = (new Currency())->setName($name)->setIsoCode('ISK');
+            $this->entityManager->persist($currency);
+            $this->entityManager->flush();
+
+            return $currency;
+        };
+        $currency = $create('Changed');
+        $new_id = $currency->getID() + 2;
+        $this->entityManager->getRepository(Currency::class)->changeID($currency, $new_id);
+
+        $this->assertGreaterThan($new_id, $create('New 1')->getID());
+        $this->assertGreaterThan($new_id, $create('New 2')->getID());
+    }
+
     public function testGetElementsFromIDArray(): void
     {
         $repo = $this->entityManager->getRepository(Category::class);
@@ -90,5 +111,17 @@ final class DBElementRepositoryTest extends KernelTestCase
         $this->assertSame(1, $elements[0]->getId());
         $this->assertSame(2, $elements[1]->getId());
         $this->assertSame(3, $elements[2]->getId());
+    }
+
+    public function testGetElementsFromIDArrayIgnoresImpossibleIDs(): void
+    {
+        $repo = $this->entityManager->getRepository(Category::class);
+
+        $elements = $repo->getElementsFromIDArray([PHP_INT_MAX, 1, 0, -1, 2_147_483_648]);
+        $this->assertCount(1, $elements);
+        $this->assertSame(1, $elements[0]->getID());
+
+        $this->assertSame([], $repo->getElementsFromIDArray([PHP_INT_MAX]));
+        $this->assertSame([], $repo->getElementsFromIDArray([]));
     }
 }

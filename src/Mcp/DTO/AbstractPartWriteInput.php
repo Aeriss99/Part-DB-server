@@ -56,16 +56,16 @@ abstract readonly class AbstractPartWriteInput
      * @param float|null  $minAmount                    Pass null to reset to 0.
      * @param int|null    $partUnitId                  Pass null to remove the measurement unit (falls back to plain quantities).
      * @param bool|null   $needsReview                 Pass null to reset to false.
-     * @param string|null $tags                        Pass null (or "") to clear all tags.
+     * @param string[]|null $tags                      The names of all tags of the part, tags not contained are removed. Pass null (or []) to clear all tags.
      * @param float|null  $mass                         Pass null to clear (mass becomes unknown).
      * @param string|null $ipn                         Pass null to clear the internal part number.
      * @param int|null    $partCustomStateId           Pass null to remove the custom state.
      * @param string|null $gtin                        Pass null to clear the GTIN.
      * @param int|null    $masterPictureAttachmentId   Pass null to remove the master picture.
-     * @param array<int, array<string, mixed>> $partLots               Raw nested items, converted via PartLotInput::fromArray(). Omitting this key leaves the whole collection untouched; an explicit empty array removes every existing lot.
-     * @param array<int, array<string, mixed>> $parameters             Raw nested items, converted via ParameterInput::fromArray(). Omitting this key leaves the whole collection untouched; an explicit empty array removes every existing parameter.
-     * @param array<int, array<string, mixed>> $orderdetails           Raw nested items, converted via OrderdetailInput::fromArray(). Omitting this key leaves the whole collection untouched; an explicit empty array removes every existing orderdetail.
-     * @param array<int, array<string, mixed>> $associatedPartsAsOwner Raw nested items, converted via AssociatedPartInput::fromArray(). Omitting this key leaves the whole collection untouched; an explicit empty array removes every existing association.
+     * @param PartLotInput[] $partLots Omitting this key leaves the whole collection untouched; an explicit empty array removes every existing lot.
+     * @param ParameterInput[] $parameters Omitting this key leaves the whole collection untouched; an explicit empty array removes every existing parameter.
+     * @param OrderdetailInput[] $orderdetails Omitting this key leaves the whole collection untouched; an explicit empty array removes every existing orderdetail.
+     * @param AssociatedPartInput[] $associatedPartsAsOwner Omitting this key leaves the whole collection untouched; an explicit empty array removes every existing association.
      * @param EdaInfoInput|null $edaInfo                Pass null to clear every EDA info field. When provided, wholesale-replaces all of them rather than merging field-by-field.
      * @param string|null $providerKey                 The key of the external info provider (e.g. "digikey", "mouser", "lcsc") this part was imported from. Must be set together with providerId - pass null on both to unlink the part from any provider.
      * @param string|null $providerId                  The part's ID within the external provider's system. Must be set together with providerKey.
@@ -86,7 +86,7 @@ abstract readonly class AbstractPartWriteInput
         public ?float $minAmount,
         public ?int $partUnitId,
         public ?bool $needsReview,
-        public ?string $tags,
+        public ?array $tags,
         public ?float $mass,
         public ?string $ipn,
         public ?int $partCustomStateId,
@@ -130,16 +130,16 @@ abstract readonly class AbstractPartWriteInput
      *     minAmount: float|null,
      *     partUnitId: int|null,
      *     needsReview: bool|null,
-     *     tags: string|null,
+     *     tags: list<string>|null,
      *     mass: float|null,
      *     ipn: string|null,
      *     partCustomStateId: int|null,
      *     gtin: string|null,
      *     masterPictureAttachmentId: int|null,
-     *     partLots: array<int, array<string, mixed>>,
-     *     parameters: array<int, array<string, mixed>>,
-     *     orderdetails: array<int, array<string, mixed>>,
-     *     associatedPartsAsOwner: array<int, array<string, mixed>>,
+     *     partLots: array<PartLotInput>,
+     *     parameters: array<ParameterInput>,
+     *     orderdetails: array<OrderdetailInput>,
+     *     associatedPartsAsOwner: array<AssociatedPartInput>,
      *     edaInfo: EdaInfoInput|null,
      *     providerKey: string|null,
      *     providerId: string|null,
@@ -162,16 +162,16 @@ abstract readonly class AbstractPartWriteInput
             'minAmount' => PartInputHelpers::float($data, 'minAmount'),
             'partUnitId' => PartInputHelpers::int($data, 'partUnitId'),
             'needsReview' => PartInputHelpers::bool($data, 'needsReview'),
-            'tags' => PartInputHelpers::str($data, 'tags'),
+            'tags' => PartInputHelpers::strList($data, 'tags'),
             'mass' => PartInputHelpers::float($data, 'mass'),
             'ipn' => PartInputHelpers::str($data, 'ipn'),
             'partCustomStateId' => PartInputHelpers::int($data, 'partCustomStateId'),
             'gtin' => PartInputHelpers::str($data, 'gtin'),
             'masterPictureAttachmentId' => PartInputHelpers::int($data, 'masterPictureAttachmentId'),
-            'partLots' => PartInputHelpers::arr($data, 'partLots'),
-            'parameters' => PartInputHelpers::arr($data, 'parameters'),
-            'orderdetails' => PartInputHelpers::arr($data, 'orderdetails'),
-            'associatedPartsAsOwner' => PartInputHelpers::arr($data, 'associatedPartsAsOwner'),
+            'partLots' => array_map(PartLotInput::fromArray(...), PartInputHelpers::arr($data, 'partLots')),
+            'parameters' => array_map(ParameterInput::fromArray(...), PartInputHelpers::arr($data, 'parameters')),
+            'orderdetails' => array_map(OrderdetailInput::fromArray(...), PartInputHelpers::arr($data, 'orderdetails')),
+            'associatedPartsAsOwner' => array_map(AssociatedPartInput::fromArray(...), PartInputHelpers::arr($data, 'associatedPartsAsOwner')),
             'edaInfo' => is_array($data['edaInfo'] ?? null) ? EdaInfoInput::fromArray($data['edaInfo']) : null,
             'providerKey' => PartInputHelpers::str($data, 'providerKey'),
             'providerId' => PartInputHelpers::str($data, 'providerId'),

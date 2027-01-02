@@ -68,13 +68,19 @@ abstract class AbstractAlternativeName
     #[ORM\Column(type: Types::STRING, length: 255)]
     private string $name = '';
 
-    #[ORM\Column(type: Types::INTEGER)]
+    #[ORM\Column(type: Types::INTEGER, options: ['default' => 0])]
     private int $sort_index = 0;
 
     /**
      * The element this alternative name belongs to. Defined with concrete FK in each subclass.
      */
     protected ?AbstractDBElement $element = null;
+
+    public function __clone()
+    {
+        //Set ID to null, so that a new entry is created
+        $this->id = null;
+    }
 
     public function getId(): ?int
     {

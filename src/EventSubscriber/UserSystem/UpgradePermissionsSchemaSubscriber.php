@@ -22,12 +22,12 @@ declare(strict_types=1);
  */
 namespace App\EventSubscriber\UserSystem;
 
-use Symfony\Bundle\SecurityBundle\Security;
-use Symfony\Component\Security\Core\User\UserInterface;
 use App\Entity\UserSystem\User;
 use App\Services\LogSystem\EventCommentHelper;
+use App\Services\UserSystem\CurrentUserProvider;
 use App\Services\UserSystem\PermissionSchemaUpdater;
 use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Bundle\SecurityBundle\Security;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
@@ -38,7 +38,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
  */
 readonly class UpgradePermissionsSchemaSubscriber implements EventSubscriberInterface
 {
-    public function __construct(private Security $security, private PermissionSchemaUpdater $permissionSchemaUpdater, private EntityManagerInterface $entityManager, private EventCommentHelper $eventCommentHelper)
+    public function __construct(private CurrentUserProvider $currentUserProvider, private PermissionSchemaUpdater $permissionSchemaUpdater, private EntityManagerInterface $entityManager, private EventCommentHelper $eventCommentHelper, private Security $security)
     {
     }
 
@@ -48,31 +48,34 @@ readonly class UpgradePermissionsSchemaSubscriber implements EventSubscriberInte
             return;
         }
 
-        $user = $this->security->getUser();
-        if (!$user instanceof UserInterface) {
-            //Retrieve anonymous user
-            $user = $this->entityManager->getRepository(User::class)->getAnonymousUser();
-        }
+        $user = $this->currentUserProvider->getEffectiveUser();
 
-        /** @var Session $session */
-        $session = $event->getRequest()->getSession();
-        $flashBag = $session->getFlashBag();
-
-        //Check if the user is an instance of User, otherwise we can't upgrade the schema
+        //Check if the user could be resolved, otherwise we can't upgrade the schema
         if (!$user instanceof User) {
             return;
         }
 
-        if ($this->permissionSchemaUpdater->isSchemaUpdateNeeded($user)) {
+        if ($this->permissionSchemaUpdater->isSchemaUpdateNeededRecursively($user)) {
+            //The message must not be used for the changes made by the user later in the same request
+            $old_message = $this->eventCommentHelper->getMessage();
             $this->eventCommentHelper->setMessage('Automatic permission schema update');
             $this->permissionSchemaUpdater->userUpgradeSchemaRecursively($user);
             $this->entityManager->flush();
-            $flashBag->add('notice', 'user.permissions_schema_updated');
+            $this->eventCommentHelper->setMessage($old_message);
+
+            //API token requests must not start a session, and nobody would see the message there
+            if ($this->security->getFirewallConfig($event->getRequest())?->isStateless() !== true) {
+                /** @var Session $session */
+                $session = $event->getRequest()->getSession();
+                $session->getFlashBag()->add('notice', 'user.permissions_schema_updated');
+            }
         }
     }
 
     public static function getSubscribedEvents(): array
     {
-        return [KernelEvents::REQUEST => 'onRequest'];
+        //This must run after the firewall (priority 8), as the user is needed, but before API Platform applies the request
+        //data to the entities (priority 2). Otherwise, the data would be saved without being validated.
+        return [KernelEvents::REQUEST => ['onRequest', 7]];
     }
 }

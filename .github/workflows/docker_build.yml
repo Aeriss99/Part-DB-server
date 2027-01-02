@@ -10,6 +10,8 @@ on:
     branches:
       - '**'
       - '!l10n_**'
+      # Dependabot has no access to the secrets required to push the images
+      - '!dependabot/**'
     tags:
       - 'v*.*.*'
       - 'v*.*.*-**'
@@ -60,10 +62,10 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.title=Part-DB
             org.opencontainers.image.description=Part-DB is a web application for managing electronic components and your inventory.
-            org.opencontainers.image.url=https://github.com/Part-DB/Part-DB-symfony
-            org.opencontainers.image.source=https://github.com/Part-DB/Part-DB-symfony
+            org.opencontainers.image.url=https://github.com/Part-DB/Part-DB-server
+            org.opencontainers.image.source=https://github.com/Part-DB/Part-DB-server
             org.opencontainers.image.authors=Jan Böhmer
-            org.opencontainers.licenses=AGPL-3.0-or-later
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
           # Disable automatic 'latest' tag in build jobs - it will be created in merge job
           flavor: |
             latest=false
@@ -72,7 +74,7 @@ jobs:
         # Needed to run 32-bit ARM (armv7) binaries on the aarch64 runner
         name: Set up QEMU
         if: matrix.platform == 'linux/arm/v7'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
         with:
           platforms: arm
       -
@@ -95,8 +97,15 @@ jobs:
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.docker_meta.outputs.labels }}
           outputs: type=image,name=jbtronics/part-db1,push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
-          cache-from: type=gha,scope=build-${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=build-${{ matrix.platform }}
+          cache-from: type=gha,scope=apache-build-${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=apache-build-${{ matrix.platform }}
+
+      -
+        # The tags are only created in the merge job, so a broken image is never published under a tag.
+        # The emulated armv7 image is skipped, as it is too slow
+        name: Smoke test image
+        if: github.event_name != 'pull_request' && matrix.platform != 'linux/arm/v7'
+        run: .docker/smoke-test.sh "jbtronics/part-db1@${{ steps.build.outputs.digest }}"
 
       -
         name: Export digest
@@ -139,8 +148,10 @@ jobs:
         id: docker_meta
         uses: docker/metadata-action@v6
         with:
+          # jbtronics/part-db1 is the old name of the image, which is kept for backwards compatibility
           images: |
             jbtronics/part-db1
+            partdborg/part-db-apache
           tags: |
             type=edge,branch=master
             type=ref,event=branch
@@ -169,3 +180,4 @@ jobs:
         name: Inspect image
         run: |
           docker buildx imagetools inspect jbtronics/part-db1:${{ steps.docker_meta.outputs.version }}
+          docker buildx imagetools inspect partdborg/part-db-apache:${{ steps.docker_meta.outputs.version }}

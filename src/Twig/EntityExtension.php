@@ -30,10 +30,8 @@ use App\Services\ElementTypes;
 use App\Services\EntitySystem\EntityConfigRegistry;
 use App\Services\EntityURLGenerator;
 use App\Services\Trees\TreeViewGenerator;
-use Doctrine\Common\Util\ClassUtils;
 use Twig\Attribute\AsTwigFunction;
 use Twig\Attribute\AsTwigTest;
-use Twig\DeprecatedCallableInfo;
 
 /**
  * @see \App\Tests\Twig\EntityExtensionTest
@@ -67,17 +65,10 @@ final readonly class EntityExtension
     public function entityType(object $entity): ?string
     {
         try {
-            $type = ElementTypes::fromClass($entity);
+            return ElementTypes::fromClass($entity)->value;
         } catch (EntityNotSupportedException) {
             return null;
         }
-
-        //Legacy names, kept so that existing (user-defined) label templates keep working
-        return match ($type) {
-            ElementTypes::STORAGE_LOCATION => 'storelocation',
-            ElementTypes::PROJECT => 'device',
-            default => $type->value,
-        };
     }
 
     /**
@@ -87,7 +78,7 @@ final readonly class EntityExtension
     #[AsTwigFunction("entity_icon_class")]
     public function entityIconClass(object|string $entity): ?string
     {
-        $class = is_string($entity) ? $entity : ClassUtils::getClass($entity);
+        $class = is_string($entity) ? $entity : $entity::class;
         if (!$this->entityConfigRegistry->hasConfig($class)) {
             return null;
         }
@@ -155,16 +146,6 @@ final readonly class EntityExtension
         }
 
         return json_encode($tree, JSON_THROW_ON_ERROR);
-    }
-
-    /**
-     * Gets the localized type label for the given entity. E.g. for a Part, it will return "Part" in English and "Bauteil" in German.
-     * @deprecated Use the "type_label" function instead, which does the same but is more concise.
-     */
-    #[AsTwigFunction("entity_type_label", deprecationInfo: new DeprecatedCallableInfo("Part-DB", "2", "Use the 'type_label' function instead."))]
-    public function entityTypeLabel(object|string $entity): string
-    {
-        return $this->nameGenerator->getLocalizedTypeLabel($entity);
     }
 
     /**

@@ -42,9 +42,13 @@ export default class extends Controller {
 
     _frame = "frame";
 
+    /** @type {number} The number of the last request for the tree data */
+    _loadId = 0;
+
     /** @type {BSTreeViewNode|null} */
     _hoveredNode = null;
 
+    _treeListenersRegistered = false;
     _prefetchListenersRegistered = false;
 
     connect() {
@@ -67,9 +71,16 @@ export default class extends Controller {
 
     reinitTree()
     {
+        //If the data source is changed while the old one is still loading, then only the data of the last one must be shown
+        const loadId = ++this._loadId;
+
         //Fetch data and initialize tree
         this._getData()
-            .then(this._fillTree.bind(this))
+            .then((data) => {
+                if (loadId === this._loadId) {
+                    this._fillTree(data);
+                }
+            })
             .catch((err) => {
                 console.error("Could not load the tree data: " + err);
             });
@@ -124,19 +135,31 @@ export default class extends Controller {
             },
         }, [BS5Theme, BS53Theme, FAIconTheme]);
 
+        this._registerTreeListeners();
         this._registerPrefetchListeners();
+    }
+
+    /**
+     * The listeners are registered on the tree target element, which persists when the tree is reinitialized, so this
+     * must be done only once.
+     * @private
+     */
+    _registerTreeListeners()
+    {
+        if (this._treeListenersRegistered) {
+            return;
+        }
+        this._treeListenersRegistered = true;
 
         this.treeTarget.addEventListener(EVENT_INITIALIZED, (event) => {
             /** @type {BSTreeView} */
             const treeView = event.detail.treeView;
             treeView.revealNode(treeView.getSelected());
-
-            //Add contextmenu event listener to the tree, which allows us to open the links in a new tab with a right click
-            treeView.getTreeElement().addEventListener("contextmenu", this._onContextMenu.bind(this));
         });
 
+        //Allows us to open the links in a new tab with a right click
+        this.treeTarget.addEventListener("contextmenu", this._onContextMenu.bind(this));
     }
-
 
     /**
      * Prefetch the target page of a node when hovering it, similar to what Turbo does for normal links.
@@ -222,18 +245,17 @@ export default class extends Controller {
        return this._tree !== null;
     }
 
-    _getData() {
-        //Use lambda function to preserve this context
-        return new Promise((myResolve, myReject) => {
-            //If a url is defined, fetch the data from the url
-            if (this._url) {
-                return fetch(this._url)
-                    .then((response) => myResolve(response.json()))
-                    .catch((err) => myReject(err));
+    async _getData() {
+        //If a url is defined, fetch the data from the url
+        if (this._url) {
+            const response = await fetch(this._url);
+            if (!response.ok) {
+                throw new Error(`The server answered with status ${response.status}`);
             }
+            return response.json();
+        }
 
-            //Otherwise load the data provided via the data attribute
-            return myResolve(this._data);
-        });
+        //Otherwise load the data provided via the data attribute
+        return this._data;
     }
 }

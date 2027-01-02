@@ -22,6 +22,9 @@ declare(strict_types=1);
 
 namespace App\Tests\Services\ImportExportSystem;
 
+use App\Services\ImportExportSystem\EntityExporter;
+use App\Entity\Parameters\ProjectParameter;
+use Symfony\Component\Serializer\Exception\NotNormalizableValueException;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\DataProvider;
 use App\Entity\Attachments\AttachmentContainingDBElement;
@@ -188,6 +191,44 @@ EOT;
         $this->assertSame($element1, $element12->getParent());
         $this->assertSame($element12, $element121->getParent());
         $this->assertSame($parent, $element2->getParent());
+    }
+
+    public function testMassCreationIgnoresIndentationOfEmptyLines(): void
+    {
+        $errors = [];
+        $results = $this->service->massCreation("Empty 1\n  Empty 1.1\n\n  Empty 1.2\r\n\r\n  Empty 1.3\nEmpty 2", AttachmentType::class, null, $errors);
+
+        $this->assertCount(0, $errors);
+        $this->assertSame(['Empty 1', 'Empty 1→Empty 1.1', 'Empty 1→Empty 1.2', 'Empty 1→Empty 1.3', 'Empty 2'],
+            array_map(static fn (AttachmentType $type): string => $type->getFullPath('→'), $results));
+    }
+
+    public function testMassCreationOfIdenticalSubtrees(): void
+    {
+        $errors = [];
+        $results = $this->service->massCreation("Tree A\n  X\n    Y\nTree B\n  X\n    Y", AttachmentType::class, null, $errors);
+
+        $this->assertCount(0, $errors);
+        $this->assertSame(['Tree A', 'Tree A→X', 'Tree A→X→Y', 'Tree B', 'Tree B→X', 'Tree B→X→Y'],
+            array_map(static fn (AttachmentType $type): string => $type->getFullPath('→'), $results));
+    }
+
+    public function testMassCreationReturnsRepeatedNamesOnce(): void
+    {
+        $errors = [];
+        $this->assertCount(1, $this->service->massCreation("Repeated\nRepeated", AttachmentType::class, null, $errors));
+        $this->assertCount(1, $this->service->massCreation("Repeated\nRepeated", LabelProfile::class, null, $errors));
+    }
+
+    public function testImportReportsErrorsOfElementsWithTheSameName(): void
+    {
+        $errors = [];
+        $data = json_encode([['name' => 'Same', 'minamount' => -1], ['name' => 'Same', 'minamount' => -2]], JSON_THROW_ON_ERROR);
+        $results = $this->service->importString($data, ['class' => Part::class, 'format' => 'json'], $errors);
+
+        $this->assertCount(0, $results);
+        $this->assertSame(['Same', 'Same (Row 1)'], array_keys($errors));
+        $this->assertNotSame($errors['Same']['entity'], $errors['Same (Row 1)']['entity']);
     }
 
     public function testMassCreationErrors(): void
@@ -655,5 +696,92 @@ EOT;
             }
         }
         return $paths;
+    }
+
+    /**
+     * In worker mode, the services are only reset between requests.
+     */
+    public function testElementsOfPreviousRequestsAreNotReused(): void
+    {
+        foreach (['first', 'second'] as $comment) {
+            $errors = [];
+            $result = self::getContainer()->get(EntityImporter::class)->importString(
+                json_encode([['name' => 'Worker mode test', 'comment' => $comment]], JSON_THROW_ON_ERROR),
+                ['class' => Category::class, 'format' => 'json'], $errors);
+            $this->assertSame($comment, $result[0]->getComment());
+
+            self::getContainer()->get('services_resetter')->reset();
+        }
+    }
+
+    public function testInvalidPriceIsReportedAsInvalidValue(): void
+    {
+        $errors = [];
+        $this->expectException(NotNormalizableValueException::class);
+        $this->expectExceptionMessage('1,234.50');
+        self::getContainer()->get(EntityImporter::class)->importString("name;supplier;price\nTest;Shop;1,234.50",
+            ['class' => Part::class, 'format' => 'csv', 'csv_delimiter' => ';', 'create_unknown_datastructures' => true], $errors);
+    }
+
+    public function testBlankRowsAreIgnored(): void
+    {
+        $errors = [];
+        $results = $this->service->importString("name;comment\nTest 1;A\n;\n\n ; \nTest 2;\"B\n\nC\"\n;;\n", [
+            'class' => Project::class,
+            'format' => 'csv',
+            'csv_delimiter' => ';',
+        ], $errors);
+
+        $this->assertSame([], $errors);
+        $this->assertSame(['Test 1', 'Test 2'], array_values(array_map(static fn (Project $project) => $project->getName(), $results)));
+        //Blank lines inside a cell are no blank rows
+        $this->assertSame("B\n\nC", end($results)->getComment());
+
+        //A row without a name is still an error, if it contains other data
+        $this->service->importString("name;comment\nTest 1;A\n;B\n", ['class' => Project::class, 'format' => 'csv'], $errors);
+        $this->assertCount(1, $errors);
+    }
+
+    public function testImportExcelBooleans(): void
+    {
+        $spreadsheet = new Spreadsheet();
+        $spreadsheet->getActiveSheet()->fromArray([
+            ['name', 'eda_exclude_from_bom', 'eda_visibility'],
+            ['Test', false, true],
+        ], null, 'A1', true);
+        $tempFile = tempnam(sys_get_temp_dir(), 'test_excel');
+        (new Xlsx($spreadsheet))->save($tempFile);
+
+        $errors = [];
+        $results = $this->service->importFile(new File($tempFile), ['class' => Part::class, 'format' => 'xlsx'], $errors);
+        unlink($tempFile);
+
+        //The part has no category, so it is only contained in the errors
+        $part = $results[0] ?? array_first($errors)['entity'];
+        $this->assertFalse($part->getEdaInfo()->getExcludeFromBom());
+        $this->assertTrue($part->getEdaInfo()->getVisibility());
+    }
+
+    public function testProjectParametersAreExportedAndImported(): void
+    {
+        $project = new Project();
+        $project->setName('Project with parameters');
+        $project->addParameter((new ProjectParameter())->setName('Supply voltage')->setGroup('Power')->setValueTypical(3.3)->setUnit('V'));
+
+        $json = self::getContainer()->get(EntityExporter::class)->exportEntities($project, ['format' => 'json', 'level' => 'full']);
+
+        $errors = [];
+        $results = $this->service->importString($json, ['class' => Project::class, 'format' => 'json'], $errors);
+        $this->assertCount(0, $errors);
+        $this->assertCount(1, $results);
+
+        $parameters = $results[0]->getParameters();
+        $this->assertCount(1, $parameters);
+        $this->assertInstanceOf(ProjectParameter::class, $parameters[0]);
+        $this->assertSame($results[0], $parameters[0]->getElement());
+        $this->assertSame('Supply voltage', $parameters[0]->getName());
+        $this->assertSame('Power', $parameters[0]->getGroup());
+        $this->assertEqualsWithDelta(3.3, $parameters[0]->getValueTypical(), 0.0001);
+        $this->assertSame('V', $parameters[0]->getUnit());
     }
 }

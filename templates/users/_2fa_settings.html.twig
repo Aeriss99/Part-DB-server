@@ -9,6 +9,17 @@
     </div>
     <div class="card-body">
 
+        {% if app.request.query.has('backup_codes_created') and user.backupCodes is not empty %}
+            <div class="alert alert-warning" role="alert" id="backup-codes-created">
+                <p>{% trans %}tfa_backup.created_hint{% endtrans %}</p>
+                <a href="{{ path('show_backup_codes') }}" target="_blank" data-turbo="false" class="btn btn-primary">{% trans %}tfa_backup.show_codes{% endtrans %}</a>
+            </div>
+        {% endif %}
+
+        {% if not tfa_google.enabled and (user.legacyU2FKeys|length + user.webauthnKeys|length) == 1 %}
+            <div class="alert alert-warning" role="alert" id="single-key-hint">{% trans %}tfa_u2f.single_key_hint{% endtrans %}</div>
+        {% endif %}
+
         <ul class="nav nav-tabs" id="tfa-tabs" role="tablist">
             <li class="nav-item">
                 <a class="nav-link active" id="google-tab" data-bs-toggle="tab" href="#tfa-google" role="tab"
@@ -29,6 +40,15 @@
         </ul>
         <div class="tab-content mt-3 mb-3" id="tfa-tabs-content">
             <div class="tab-pane fade show active" id="tfa-google" role="tabpanel" aria-labelledby="google-tab">
+                {# The secret changes on every page load, so the identity must be confirmed before the setup is started #}
+                {% if not tfa_google.enabled and not google_form.vars.disabled and not is_granted('IS_AUTHENTICATED_RECENTLY_IN_BROWSER') %}
+                    {% do google_form.setRendered() %}
+                    <div class="{{ offset_label }}">
+                        <h6>{% trans %}tfa_google.disabled_message{% endtrans %}</h6>
+                        <p>{% trans %}tfa_google.confirm_identity_hint{% endtrans %}</p>
+                        <a href="{{ path('user_confirm_identity') }}" class="btn btn-primary" id="tfa-confirm-identity">{% trans %}login.confirm_identity.title{% endtrans %}</a>
+                    </div>
+                {% else %}
                 {% set google_form_attr = {}  %}
                 {% if tfa_google.enabled %}
                     {% set google_form_attr = { 'data-delete-form': true, 'data-controller': 'elements--delete-btn', 'data-action': 'submit->elements--delete-btn#submit',
@@ -78,6 +98,7 @@
                 {% endif %}
                 {{ form_row(google_form.submit) }}
                 {{ form_end(google_form) }}
+                {% endif %}
             </div>
             <div class="tab-pane fade" id="tfa-backup" role="tabpanel" aria-labelledby="backup-tab">
                 {% if user.backupCodes is empty %}
@@ -85,6 +106,13 @@
                         <h6>{% trans %}tfa_backup.disabled{% endtrans %}</h6>
                         <span>{% trans %}tfa_backup.explanation{% endtrans %}</span>
                     </div>
+                    {% if not backup_form.reset_codes.vars.disabled %}
+                        {{ form_start(backup_form) }}
+                        <div class="{{ offset_label }} mt-2">
+                            {{ form_widget(backup_form.reset_codes) }}
+                        </div>
+                        {{ form_end(backup_form) }}
+                    {% endif %}
                 {% else %}
                     {% set backup_form_attr = { 'data-delete-form': true, 'data-controller': 'elements--delete-btn', 'data-action': 'submit->elements--delete-btn#submit',
                         'data-delete-title': 'tfa_backup.reset_codes.confirm_title' | trans, 'data-delete-message': 'tfa_backup.reset_codes.confirm_message' | trans} %}
@@ -119,7 +147,7 @@
                           data-delete-title="{% trans %}tfa_u2f.delete_u2f.confirm_title{% endtrans %}"
                           data-delete-message="{% trans %}tfa_u2f.delete_u2f.confirm_message{% endtrans %}">
                         <input type="hidden" name="_method" value="DELETE">
-                        <input type="hidden" name="_token" value="{{ csrf_token('delete' ~ user.id) }}">
+                        <input type="hidden" name="_token" value="{{ csrf_token('u2f_delete') }}">
                         <table class="table table-striped table-bordered table-sm mt-2">
                             <thead>
                             <tr>
@@ -127,6 +155,7 @@
                                 <th>{% trans %}tfa_u2f.keys.name{% endtrans %}</th>
                                 <th>{% trans %}tfa_u2f.keys.added_date{% endtrans %}</th>
                                 <th>{% trans %}api_tokens.last_time_used{% endtrans %}</th>
+                                <th>{% trans %}webauthn_passwordless.table{% endtrans %}</th>
                                 <th></th>
                             </tr>
                             </thead>
@@ -137,6 +166,7 @@
                                     <td>{{ key.name }}</td>
                                     <td>{{ key.addedDate | format_datetime }}</td>
                                     <td></td> {# For legacy keys no last time use date is saved #}
+                                    <td>{{ helper.boolean_badge(false) }}</td> {# U2F keys can only be used as second factor #}
                                     <td><button type="submit" class="btn btn-danger btn-sm" name="key_id" value="{{ key.id }}"><i class="fas fa-trash-alt fa-fw"></i> {% trans %}tfa_u2f.key_delete{% endtrans %}</button></td>
                                 </tr>
                             {% endfor %}
@@ -146,12 +176,37 @@
                                     <td>{{ key.name }}</td>
                                     <td>{{ key.addedDate | format_datetime }}</td>
                                     <td>{{ helper.format_date_nullable(key.lastTimeUsed) }}</td>
+                                    <td>
+                                        {{ helper.boolean_badge(key.passwordlessLogin) }}
+                                        {% if key.passwordlessLogin %}
+                                            {# The button belongs to the form below the table, as forms can not be nested #}
+                                            <button type="submit" class="btn btn-outline-secondary btn-sm" form="webauthn-passwordless-disable" name="key_id" value="{{ key.id }}">{% trans %}webauthn_passwordless.disable.btn{% endtrans %}</button>
+                                        {% endif %}
+                                    </td>
                                     <td><button type="submit" class="btn btn-danger btn-sm" name="webauthn_key_id" value="{{ key.id }}"><i class="fas fa-trash-alt fa-fw"></i> {% trans %}tfa_u2f.key_delete{% endtrans %}</button></td>
                                 </tr>
                             {% endfor %}
                             </tbody>
                         </table>
                     </form>
+
+                    {% if not settings_instance('security').allowPasswordlessLogin and user.webauthnKeys|filter(key => key.passwordlessLogin) is not empty %}
+                        <p class="text-warning">{% trans %}webauthn_passwordless.not_allowed{% endtrans %}</p>
+                    {% endif %}
+
+                    <form action="{{ path('webauthn_passwordless_disable') }}" method="post" id="webauthn-passwordless-disable">
+                        <input type="hidden" name="_token" value="{{ csrf_token('webauthn_passwordless') }}">
+                    </form>
+
+                    {% if settings_instance('security').allowPasswordlessLogin and not user.samlUser and user.webauthnKeys|filter(key => not key.passwordlessLogin) is not empty %}
+                        <form action="{{ path('webauthn_passwordless_enable') }}" method="post" class="mb-3" id="webauthn-passwordless-enable"
+                              data-webauthn-tfa-action="assert" data-webauthn-tfa-options-url="{{ path('webauthn_login_options') }}">
+                            <input type="hidden" name="_token" value="{{ csrf_token('webauthn_passwordless') }}">
+                            <input type="hidden" name="_auth_code">
+                            <button type="submit" class="btn btn-secondary"><i class="fa-solid fa-key fa-fw"></i> {% trans %}webauthn_passwordless.enable.btn{% endtrans %}</button>
+                            <div class="form-text">{% trans %}webauthn_passwordless.enable.help{% endtrans %}</div>
+                        </form>
+                    {% endif %}
                 {% else %}
                     <p><b>{% trans %}tfa_u2f.no_keys_registered{% endtrans %}</b></p>
                 {% endif %}
@@ -168,7 +223,7 @@
                       data-delete-title="{% trans %}tfa_trustedDevices.invalidate.confirm_title{% endtrans %}"
                       data-delete-message="{% trans %}tfa_trustedDevices.invalidate.confirm_message{% endtrans %}">
                     <input type="hidden" name="_method" value="DELETE">
-                    <input type="hidden" name="_token" value="{{ csrf_token('devices_reset' ~ user.id) }}">
+                    <input type="hidden" name="_token" value="{{ csrf_token('trusted_devices_reset') }}">
 
                     <button class="btn btn-danger" type="submit" {% if user.samlUser %}disabled{% endif %}>{% trans %}tfa_trustedDevices.invalidate.btn{% endtrans %}</button>
                 </form>

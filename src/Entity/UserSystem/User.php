@@ -22,18 +22,20 @@ declare(strict_types=1);
 
 namespace App\Entity\UserSystem;
 
+use App\Entity\InfoProviderSystem\BulkInfoProviderImportJob;
 use ApiPlatform\Doctrine\Common\Filter\DateFilterInterface;
 use ApiPlatform\Doctrine\Orm\Filter\DateFilter;
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Metadata\ApiFilter;
 use ApiPlatform\Metadata\ApiProperty;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
+use ApiPlatform\Metadata\QueryParameter;
 use ApiPlatform\OpenApi\Model\Operation;
 use ApiPlatform\Serializer\Filter\PropertyFilter;
 use App\ApiPlatform\Filter\LikeFilter;
+use App\ApiPlatform\Filter\MultiSortFilter;
 use App\Entity\Attachments\Attachment;
+use App\Entity\Base\AbstractDBElement;
 use App\Repository\UserRepository;
 use App\EntityListeners\TreeCacheInvalidationListener;
 use App\Validator\Constraints\NoLockout;
@@ -53,6 +55,7 @@ use App\Validator\Constraints\ValidTheme;
 use Jbtronics\TFAWebauthn\Model\LegacyU2FKeyInterface;
 use Nbgrp\OneloginSamlBundle\Security\User\SamlUserInterface;
 use Symfony\Component\Security\Core\User\PasswordAuthenticatedUserInterface;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints\Length;
 use Webauthn\PublicKeyCredentialUserEntity;
@@ -102,11 +105,12 @@ use Jbtronics\TFAWebauthn\Model\TwoFactorInterface as WebauthnTwoFactorInterface
     ],
     normalizationContext: ['groups' => ['user:read'], 'openapi_definition_name' => 'Read'],
 )]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(LikeFilter::class, properties: ["name", "aboutMe"])]
-#[ApiFilter(DateFilter::class, strategy: DateFilterInterface::EXCLUDE_NULL)]
-#[ApiFilter(OrderFilter::class, properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[QueryParameter(key: 'properties', filter: new PropertyFilter())]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['name', 'aboutMe'])]
+#[QueryParameter(key: ':property', filter: new DateFilter(), properties: ['lastModified', 'addedDate', 'backupCodesGenerationDate', 'pw_reset_expires'], filterContext: DateFilterInterface::EXCLUDE_NULL)]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['name', 'id', 'addedDate', 'lastModified'])]
 #[NoLockout(groups: ['permissions:edit'])]
+#[DiscriminatorMapType('user', class: AbstractDBElement::class)]
 class User extends AttachmentContainingDBElement implements UserInterface, HasPermissionsInterface, TwoFactorInterface,
                                                             BackupCodeInterface, TrustedDeviceInterface, WebauthnTwoFactorInterface, PreferredProviderInterface, PasswordAuthenticatedUserInterface, SamlUserInterface
 {
@@ -127,7 +131,8 @@ class User extends AttachmentContainingDBElement implements UserInterface, HasPe
     protected ?\DateTimeImmutable $addedDate = null;
 
     /**
-     * @var bool Determines if the user is disabled (user can not log in)
+     * @var bool Determines if the user is disabled (user can not log in). If the anonymous user is disabled, nothing can be
+     *           accessed without login.
      */
     #[Groups(['extended', 'full', 'import', 'user:read'])]
     #[ORM\Column(type: Types::BOOLEAN)]
@@ -307,6 +312,12 @@ class User extends AttachmentContainingDBElement implements UserInterface, HasPe
     private Collection $api_tokens;
 
     /**
+     * @var Collection<int, BulkInfoProviderImportJob> The import jobs of this user, they are deleted together with the user
+     */
+    #[ORM\OneToMany(targetEntity: BulkInfoProviderImportJob::class, mappedBy: 'createdBy', cascade: ['REMOVE'], fetch: 'EXTRA_LAZY')]
+    private Collection $bulkImportJobs;
+
+    /**
      * @var Currency|null The currency the user wants to see prices in.
      *                    Dont use fetch=EAGER here, this will cause problems with setting the currency setting.
      *                    TODO: This is most likely a bug in doctrine/symfony related to the UniqueEntity constraint (it makes a db call).
@@ -330,7 +341,7 @@ class User extends AttachmentContainingDBElement implements UserInterface, HasPe
     protected ?\DateTimeImmutable $pw_reset_expires = null;
 
     /**
-     * @var bool True if the user was created by a SAML provider (and therefore cannot change its password)
+     * @var bool True if the user logs in via single sign-on, no matter if SAML or OIDC (and therefore cannot change its password)
      */
     #[Groups(['extended', 'full'])]
     #[ORM\Column(type: Types::BOOLEAN)]
@@ -344,6 +355,30 @@ class User extends AttachmentContainingDBElement implements UserInterface, HasPe
         $this->u2fKeys = new ArrayCollection();
         $this->webauthn_keys = new ArrayCollection();
         $this->api_tokens = new ArrayCollection();
+        $this->bulkImportJobs = new ArrayCollection();
+    }
+
+    public function __clone()
+    {
+        //Embeddables are shared by a shallow copy, so changes to the clone would also change the original user
+        $this->permissions = clone $this->getPermissions();
+
+        if ($this->id) {
+            //The credentials belong to the original user only
+            $this->password = null;
+            $this->need_pw_change = true;
+            $this->pw_reset_token = null;
+            $this->pw_reset_expires = null;
+            $this->googleAuthenticatorSecret = null;
+            $this->backupCodes = [];
+            $this->backupCodesGenerationDate = null;
+            $this->trustedDeviceCookieVersion = 0;
+            $this->u2fKeys = new ArrayCollection();
+            $this->webauthn_keys = new ArrayCollection();
+            $this->api_tokens = new ArrayCollection();
+            $this->bulkImportJobs = new ArrayCollection();
+        }
+        parent::__clone();
     }
 
     /**
@@ -466,6 +501,7 @@ class User extends AttachmentContainingDBElement implements UserInterface, HasPe
 
     /**
      * Checks if this user is disabled (user cannot log in any more).
+     * A disabled user has no permissions. If the anonymous user is disabled, nothing can be accessed without login.
      *
      * @return bool true, if the user is disabled
      */
@@ -979,7 +1015,7 @@ class User extends AttachmentContainingDBElement implements UserInterface, HasPe
     }
 
     /**
-     * Returns true, if the user was created by the SAML authentication.
+     * Returns true, if the user logs in via single sign-on (SAML or OIDC).
      */
     public function isSamlUser(): bool
     {

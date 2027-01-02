@@ -22,12 +22,11 @@ declare(strict_types=1);
 
 namespace App\Entity\Parts;
 
+use App\Validator\Constraints\FiniteNumber;
 use ApiPlatform\Doctrine\Common\Filter\DateFilterInterface;
-use ApiPlatform\Doctrine\Orm\Filter\BooleanFilter;
+use ApiPlatform\Doctrine\Orm\Filter\ComparisonFilter;
 use ApiPlatform\Doctrine\Orm\Filter\DateFilter;
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Doctrine\Orm\Filter\RangeFilter;
-use ApiPlatform\Metadata\ApiFilter;
+use ApiPlatform\Doctrine\Orm\Filter\ExactFilter;
 use ApiPlatform\Metadata\ApiProperty;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
@@ -35,8 +34,19 @@ use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
 use ApiPlatform\Metadata\Patch;
 use ApiPlatform\Metadata\Post;
+use ApiPlatform\Metadata\QueryParameter;
+use ApiPlatform\OpenApi\Model\Operation;
+use ApiPlatform\OpenApi\Model\Response;
 use ApiPlatform\Serializer\Filter\PropertyFilter;
+use App\ApiPlatform\Filter\EntityFilter;
 use App\ApiPlatform\Filter\LikeFilter;
+use App\ApiPlatform\Filter\MultiSortFilter;
+use App\ApiPlatform\Filter\NumericFilter;
+use App\ApiResource\PartLotStock\AddStockInput;
+use App\ApiResource\PartLotStock\MoveStockInput;
+use App\ApiResource\PartLotStock\StocktakeInput;
+use App\ApiResource\PartLotStock\WithdrawStockInput;
+use App\State\PartLotStockProcessor;
 use App\Validator\Constraints\Year2038BugWorkaround;
 use Doctrine\DBAL\Types\Types;
 use App\Entity\Base\AbstractDBElement;
@@ -46,11 +56,14 @@ use App\Entity\Contracts\TimeStampableInterface;
 use App\Entity\UserSystem\User;
 use App\Entity\ProjectSystem\PartLotReservation;
 use App\Validator\Constraints\Selectable;
+use App\Validator\Constraints\UniqueEntityIgnoringOrphans;
 use App\Validator\Constraints\ValidPartLot;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
+use App\EntityListeners\TreeCacheInvalidationListener;
+use App\Helpers\AmountHelper;
 use Doctrine\ORM\Mapping as ORM;
-use Symfony\Bridge\Doctrine\Validator\Constraints\UniqueEntity;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Serializer\Attribute\SerializedName;
 use Symfony\Component\Validator\Constraints as Assert;
@@ -63,13 +76,14 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
  * @see \App\Tests\Entity\Parts\PartLotTest
  */
 #[ORM\Entity]
+#[ORM\EntityListeners([TreeCacheInvalidationListener::class])]
 #[ORM\HasLifecycleCallbacks]
 #[ORM\Table(name: 'part_lots')]
 #[ORM\Index(name: 'part_lots_idx_instock_un_expiration_id_part', columns: ['instock_unknown', 'expiration_date', 'id_part'])]
 #[ORM\Index(name: 'part_lots_idx_needs_refill', columns: ['needs_refill'])]
 #[ORM\Index(name: 'part_lots_idx_barcode', columns: ['vendor_barcode'], options: ['lengths' => [100]])]
 #[ValidPartLot]
-#[UniqueEntity(['user_barcode'], message: 'validator.part_lot.vendor_barcode_must_be_unique')]
+#[UniqueEntityIgnoringOrphans(fields: ['user_barcode'], ownerField: 'part', message: 'validator.part_lot.vendor_barcode_must_be_unique')]
 #[ApiResource(
     operations: [
         new Get(security: 'is_granted("read", object)'),
@@ -77,26 +91,79 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
         new Post(securityPostDenormalize: 'is_granted("create", object)'),
         new Patch(security: 'is_granted("edit", object)'),
         new Delete(security: 'is_granted("delete", object)'),
+        //API Platform does not answer POST requests for unknown lots with 404 itself, this is done by the processor
+        new Post(
+            uriTemplate: '/part_lots/{id}/withdraw.{_format}',
+            status: 200, //Nothing is created
+            openapi: new Operation(
+                responses: ['409' => new Response(description: 'Not enough stock is available, or the stock of the part lot is unknown')],
+                summary: 'Withdraw stock from a part lot',
+                description: 'Removes the given amount from the part lot. Stock which is reserved for planned builds can not be withdrawn.',
+            ),
+            denormalizationContext: [], //The groups of the part lot do not apply to the input
+            security: 'object === null or (is_granted("read", object) and is_granted("withdraw", object))',
+            input: WithdrawStockInput::class,
+            read: true,
+            processor: PartLotStockProcessor::class,
+        ),
+        new Post(
+            uriTemplate: '/part_lots/{id}/add.{_format}',
+            status: 200, //Nothing is created
+            openapi: new Operation(
+                responses: ['409' => new Response(description: 'The storage location is marked as full, or the stock of the part lot is unknown')],
+                summary: 'Add stock to a part lot',
+                description: 'Adds the given amount to the part lot.',
+            ),
+            denormalizationContext: [], //The groups of the part lot do not apply to the input
+            security: 'object === null or (is_granted("read", object) and is_granted("add", object))',
+            input: AddStockInput::class,
+            read: true,
+            processor: PartLotStockProcessor::class,
+        ),
+        new Post(
+            uriTemplate: '/part_lots/{id}/move.{_format}',
+            status: 200, //Nothing is created
+            openapi: new Operation(
+                responses: ['409' => new Response(description: 'Not enough stock is available, the target can not be used, or the stock of a part lot is unknown')],
+                summary: 'Move stock to another part lot',
+                description: 'Moves the given amount from this part lot to another part lot of the same part. Stock which is reserved for planned builds can not be moved. Returns the part lot the stock was taken from.',
+            ),
+            denormalizationContext: [], //The groups of the part lot do not apply to the input
+            security: 'object === null or (is_granted("read", object) and is_granted("move", object))',
+            input: MoveStockInput::class,
+            read: true,
+            processor: PartLotStockProcessor::class,
+        ),
+        new Post(
+            uriTemplate: '/part_lots/{id}/stocktake.{_format}',
+            status: 200, //Nothing is created
+            openapi: new Operation(
+                responses: ['409' => new Response(description: 'The part lot was deleted in the meantime')],
+                summary: 'Perform a stocktake on a part lot',
+                description: 'Sets the stock of the part lot to the amount, which was actually counted. The stock is not unknown afterwards.',
+            ),
+            denormalizationContext: [], //The groups of the part lot do not apply to the input
+            security: 'object === null or (is_granted("read", object) and is_granted("stocktake", object))',
+            input: StocktakeInput::class,
+            read: true,
+            processor: PartLotStockProcessor::class,
+        ),
     ],
     //Own schema names: the schemas embedded in other resources (e.g. parts) use the same groups minus the
     //standalone ones and would otherwise overwrite the docs of this resource's own endpoints
     normalizationContext: ['groups' => ['part_lot:read', 'part_lot:read:standalone',  'api:basic:read', 'pricedetail:read'], 'openapi_definition_name' => 'Standalone-Read'],
     denormalizationContext: ['groups' => ['part_lot:write', 'part_lot:write:standalone', 'api:basic:write'], 'openapi_definition_name' => 'Standalone-Write'],
 )]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(LikeFilter::class, properties: ["description", "comment", "user_barcode"])]
-#[ApiFilter(DateFilter::class, strategy: DateFilterInterface::EXCLUDE_NULL)]
-#[ApiFilter(BooleanFilter::class, properties: ['instock_unknown', 'needs_refill'])]
-#[ApiFilter(RangeFilter::class, properties: ['amount'])]
-#[ApiFilter(OrderFilter::class, properties: ['description', 'comment', 'addedDate', 'lastModified'])]
+#[QueryParameter(key: 'properties', filter: new PropertyFilter())]
+#[QueryParameter(key: ':property', filter: EntityFilter::class, properties: ['part', 'storage_location'])]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['description', 'comment', 'user_barcode'])]
+#[QueryParameter(key: ':property', filter: new DateFilter(), properties: ['expiration_date', 'last_stocktake_at', 'lastModified', 'addedDate'], filterContext: DateFilterInterface::EXCLUDE_NULL)]
+#[QueryParameter(key: ':property', filter: new ExactFilter(), properties: ['instock_unknown', 'needs_refill'], castToArray: false, castToNativeType: true, schema: ['type' => 'boolean'])]
+#[QueryParameter(key: ':property', filter: new ComparisonFilter(new NumericFilter()), properties: ['amount'])]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['description', 'comment', 'addedDate', 'lastModified'])]
+#[DiscriminatorMapType('part_lot', class: AbstractDBElement::class)]
 class PartLot extends AbstractDBElement implements TimeStampableInterface, NamedElementInterface
 {
-    /**
-     * The number of decimal places that reserved and available amounts are rounded to, to get rid of floating point
-     * noise. Amounts are never entered with that many decimals (same precision as ProjectBuildRequest).
-     */
-    public const AMOUNT_PRECISION = 10;
-
     use TimestampTrait;
 
     /**
@@ -141,6 +208,7 @@ class PartLot extends AbstractDBElement implements TimeStampableInterface, Named
     /**
      * @var float The amount of parts in this lot. For integer-quantities this value is rounded to the next integer.
      */
+    #[FiniteNumber]
     #[Assert\PositiveOrZero]
     #[Groups(['simple', 'extended', 'full', 'import', 'part_lot:read', 'part_lot:write'])]
     #[ORM\Column(type: Types::FLOAT)]
@@ -342,11 +410,7 @@ class PartLot extends AbstractDBElement implements TimeStampableInterface, Named
 
     public function getAmount(): float
     {
-        if ($this->part instanceof Part && !$this->part->useFloatAmount()) {
-            return round($this->amount);
-        }
-
-        return $this->amount;
+        return AmountHelper::roundForPart($this->amount, $this->part);
     }
 
     /**
@@ -363,7 +427,7 @@ class PartLot extends AbstractDBElement implements TimeStampableInterface, Named
             $new_amount = 0.0;
         }
 
-        $this->amount = $new_amount;
+        $this->amount = AmountHelper::round($new_amount);
 
         return $this;
     }
@@ -391,7 +455,7 @@ class PartLot extends AbstractDBElement implements TimeStampableInterface, Named
     /**
      * Returns the amount of this lot that is currently reserved for planned builds (sum of all reservations).
      * For integer-quantities parts this value is rounded to the next integer, just like getAmount(). Otherwise it is
-     * rounded to AMOUNT_PRECISION decimals, to get rid of floating point noise (e.g. 0.1 + 0.2 = 0.30000000000000004).
+     * rounded like all amounts, to get rid of floating point noise (e.g. 0.1 + 0.2 = 0.30000000000000004).
      */
     #[Groups(['simple', 'extended', 'full', 'part_lot:read'])]
     #[SerializedName('reserved_amount')]
@@ -402,11 +466,7 @@ class PartLot extends AbstractDBElement implements TimeStampableInterface, Named
             $sum += $reservation->getAmount();
         }
 
-        if ($this->part instanceof Part && !$this->part->useFloatAmount()) {
-            return round($sum);
-        }
-
-        return round($sum, self::AMOUNT_PRECISION);
+        return AmountHelper::roundForPart($sum, $this->part);
     }
 
     /**
@@ -421,7 +481,7 @@ class PartLot extends AbstractDBElement implements TimeStampableInterface, Named
     {
         //Rounded, so that floating point noise (e.g. 0.3 - 0.1 = 0.19999999999999998) does not make the amount that is
         //shown (and prefilled in forms) unavailable, or a fully reserved lot look over-committed
-        return round($this->getAmount() - $this->getReservedAmount(), self::AMOUNT_PRECISION);
+        return AmountHelper::round($this->getAmount() - $this->getReservedAmount());
     }
 
     /**

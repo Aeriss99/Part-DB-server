@@ -41,6 +41,7 @@ declare(strict_types=1);
 
 namespace App\Entity\Parameters;
 
+use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Symfony\Component\Validator\Constraints as Assert;
 
@@ -105,5 +106,17 @@ trait ParametersTrait
         }
 
         return $tmp;
+    }
+
+    /**
+     * Replaces the parameters with copies of them. Has to be called in __clone(), if the element was already saved.
+     */
+    private function cloneParameters(): void
+    {
+        $parameters = $this->parameters;
+        $this->parameters = new ArrayCollection();
+        foreach ($parameters as $parameter) {
+            $this->addParameter(clone $parameter);
+        }
     }
 }

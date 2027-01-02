@@ -81,12 +81,18 @@ export default class extends Controller {
                 }
 
                 fetch(url)
-                    .then(response => response.text())
+                    .then(response => {
+                        //The custom lists do not have to exist
+                        if (!response.ok) {
+                            throw new Error(`Could not load ${url}`);
+                        }
+                        return response.text();
+                    })
                     .then(text => {
                         // Convert the text file to array
-                        let lines = text.split("\n");
-                        //Remove all lines beginning with #
-                        lines = lines.filter(x => !x.startsWith("#"));
+                        let lines = text.split("\n").map(x => x.trim());
+                        //Remove empty lines and all lines beginning with #
+                        lines = lines.filter(x => x !== "" && !x.startsWith("#"));
 
                         //Convert the array to an object, where each line is in the text field
                         lines = lines.map(x => {

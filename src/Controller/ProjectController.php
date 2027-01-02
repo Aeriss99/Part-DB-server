@@ -46,16 +46,19 @@ use League\Csv\SyntaxError;
 use Omines\DataTablesBundle\DataTableFactory;
 use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\ExpressionLanguage\Expression;
 use Symfony\Component\Form\Extension\Core\Type\CheckboxType;
 use Symfony\Component\Form\Extension\Core\Type\ChoiceType;
 use Symfony\Component\Form\Extension\Core\Type\FileType;
 use Symfony\Component\Form\Extension\Core\Type\SubmitType;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
 use App\Helpers\FilenameSanatizer;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
+use Symfony\Component\Security\Http\Attribute\IsCsrfTokenValid;
 use Symfony\Component\Serializer\SerializerInterface;
 use App\Services\ImportExportSystem\ProjectBomExporter;
 use App\Services\LogSystem\EventCommentHelper;
@@ -140,6 +143,7 @@ class ProjectController extends AbstractController
     }
 
     #[Route(path: '/{id}/bom/{bomEntry}', name: 'project_bom_entry_delete', requirements: ['id' => '\d+', 'bomEntry' => '\d+'], methods: ['DELETE'])]
+    #[IsCsrfTokenValid(new Expression("'delete' ~ args['bomEntry'].getID()"), '_token')]
     public function deleteBOMEntry(
         #[MapEntity(id: 'id')] Project $project,
         #[MapEntity(mapping: ['bomEntry' => 'id'])] ProjectBOMEntry $bomEntry,
@@ -153,20 +157,18 @@ class ProjectController extends AbstractController
 
         $this->denyAccessUnlessGranted('delete', $bomEntry);
 
-        if ($this->isCsrfTokenValid('delete' . $bomEntry->getId(), $request->request->get('_token'))) {
-            //A BOM entry that still has reservations for planned builds must not be deleted, as that would
-            //silently break the "Total = Available + Reserved" invariant.
-            if (!$bomEntry->getReservations()->isEmpty()) {
-                $this->addFlash('error', 'project.bom_entry.delete.blocked_by_reservations');
+        //A BOM entry that still has reservations for planned builds must not be deleted, as that would
+        //silently break the "Total = Available + Reserved" invariant.
+        if (!$bomEntry->getReservations()->isEmpty()) {
+            $this->addFlash('error', 'project.bom_entry.delete.blocked_by_reservations');
 
-                return $this->redirectToRoute('project_info', ['id' => $project->getId()]);
-            }
-
-            $commentHelper->setMessage($request->request->get('log_comment'));
-            $entityManager->remove($bomEntry);
-            $entityManager->flush();
-            $this->addFlash('success', 'attachment_type.deleted');
+            return $this->redirectToRoute('project_info', ['id' => $project->getId()]);
         }
+
+        $commentHelper->setMessage($request->request->get('log_comment'));
+        $entityManager->remove($bomEntry);
+        $entityManager->flush();
+        $this->addFlash('success', 'attachment_type.deleted');
 
         return $this->redirectToRoute('project_info', ['id' => $project->getId()]);
     }
@@ -213,7 +215,7 @@ class ProjectController extends AbstractController
 
                 $this->addFlash('success', 'project.build.flash.success');
 
-                return $this->safeRedirect($request->get('_redirect'), 'project_info', ['id' => $project->getID()]);
+                return $this->safeRedirect($request->query->get('_redirect'), 'project_info', ['id' => $project->getID()]);
             }
 
             $this->addFlash('error', 'project.build.flash.invalid_input');
@@ -319,11 +321,9 @@ class ProjectController extends AbstractController
      */
     private function denyAccessUnlessBuildAllowed(ProjectBuildRequest $buildRequest): void
     {
-        foreach ($buildRequest->getPartBomEntries() as $bomEntry) {
-            foreach ($buildRequest->getPartLotsForBOMEntry($bomEntry) as $lot) {
-                if ($buildRequest->getLotWithdrawAmount($lot) > 0) {
-                    $this->denyAccessUnlessGranted('withdraw', $lot);
-                }
+        foreach ($buildRequest->getUsedLots() as $lot) {
+            if ($buildRequest->getLotWithdrawAmount($lot) > 0) {
+                $this->denyAccessUnlessGranted('withdraw', $lot);
             }
         }
 
@@ -431,7 +431,7 @@ class ProjectController extends AbstractController
         );
 
         if ($columns === []) {
-            throw new \InvalidArgumentException(
+            throw new BadRequestHttpException(
                 'No columns were specified for BOM export.'
             );
         }
@@ -612,14 +612,19 @@ class ProjectController extends AbstractController
 
         // Detect fields and get suggestions
         $detected_delimiter = $BOMImporter->detectDelimiter($file_content);
-        $detected_fields = $BOMImporter->detectFields($file_content, $detected_delimiter);
+        $detected_fields = array_values(array_unique($BOMImporter->detectFields($file_content, $detected_delimiter)));
         $suggested_mapping = $BOMImporter->getSuggestedFieldMapping($detected_fields);
 
         // Create mapping of original field names to sanitized field names for template
         $field_name_mapping = [];
         foreach ($detected_fields as $field) {
             $sanitized_field = preg_replace('/[^a-zA-Z0-9_-]/', '_', $field);
-            $field_name_mapping[$field] = $sanitized_field;
+            //Different fields can have the same sanitized name (e.g. if they consist of non-latin characters only)
+            $unique_name = $sanitized_field;
+            for ($i = 2; in_array($unique_name, $field_name_mapping, true); ++$i) {
+                $unique_name = $sanitized_field.'_'.$i;
+            }
+            $field_name_mapping[$field] = $unique_name;
         }
 
         // Create form for field mapping
@@ -647,7 +652,7 @@ class ProjectController extends AbstractController
 
         foreach ($detected_fields as $field) {
             // Sanitize field name for form use - replace invalid characters with underscores
-            $sanitized_field = preg_replace('/[^a-zA-Z0-9_-]/', '_', $field);
+            $sanitized_field = $field_name_mapping[$field];
             $builder->add('mapping_' . $sanitized_field, ChoiceType::class, [
                 'label' => $field,
                 'required' => false,
@@ -670,14 +675,14 @@ class ProjectController extends AbstractController
             $delimiter = $form->get('delimiter')->getData();
 
             foreach ($detected_fields as $field) {
-                $sanitized_field = preg_replace('/[^a-zA-Z0-9_-]/', '_', $field);
+                $sanitized_field = $field_name_mapping[$field];
                 $target = $form->get('mapping_' . $sanitized_field)->getData();
                 if (!empty($target)) {
                     $field_mapping[$field] = $target;
 
                     // Get priority from request (default to 10)
-                    $priority = $request->request->get('priority_' . $sanitized_field, 10);
-                    $field_priorities[$field] = (int) $priority;
+                    $priority = (int) $request->request->get('priority_' . $sanitized_field, 10);
+                    $field_priorities[$field] = $priority > 0 ? $priority : 10;
                 }
             }
 
@@ -861,7 +866,7 @@ class ProjectController extends AbstractController
 
         //Preset the BOM entries with the selected parts, when the form was not submitted yet
         $preset_data = new ArrayCollection();
-        foreach (explode(',', (string) $request->get('parts', '')) as $part_id) {
+        foreach (explode(',', (string) $request->query->get('parts', '')) as $part_id) {
             //Skip empty part IDs. Postgres seems to be especially sensitive to empty strings, as it does not allow them in integer columns
             if ($part_id === '') {
                 continue;

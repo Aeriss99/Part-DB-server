@@ -48,13 +48,17 @@ docker exec --user=www-data partdb php bin/console cache:clear
 * `php bin/console partdb:users:upgrade-permissions-schema`: Upgrade the permissions schema of users to the latest
   version (this is normally automatically done when the user visits a page)
 * `php bin/console partdb:logs:show`: Show the most recent entries of the Part-DB event log / recent activity
-* `php bin/console partdb:user:convert-to-saml-user`: Convert a local user to a SAML/SSO user. This is needed, if you
+* `php bin/console partdb:logs:purge --older-than="90 days"`: Delete old entries from the event log, to reduce the size of
+  the database. By default, only logins, failed logins, logouts and denied accesses are deleted. Use `--type` (multiple times) or `--all`
+  to delete other entries too. Please note that changes can not be viewed or undone anymore, after their log entries were
+  deleted. Use `--dry-run` to only show how many entries would be deleted, and `--no-interaction` to run it in a cronjob.
+* `php bin/console partdb:user:convert-to-saml-user` (or `partdb:user:convert-to-sso-user`): Convert a local user to an SSO user (SAML or OIDC). This is needed, if you
   want to use SAML/SSO authentication for a user, which was created before you enabled SAML/SSO authentication.
 
 ## Currency commands
 
 * `php bin/console partdb:currencies:update-exchange-rates`: Update the exchange rates of all currencies from the
-  internet
+  internet. Pass one or more ISO codes (e.g. `USD`) to only update these currencies.
 
 ## Update Manager commands
 
@@ -69,11 +73,11 @@ docker exec --user=www-data partdb php bin/console cache:clear
 * `php bin/console partdb:backup`: Backup the database and the attachments
 * `php bin/console partdb:version`: Display the current version of Part-DB and the used PHP version
 * `php bin/console partdb:check-requirements`: Check if the requirements for Part-DB are met (PHP version, PHP
-  extensions, etc.) and make suggestions what could be improved
+  extensions, database version, etc.) and make suggestions what could be improved
 * `partdb:migrations:convert-bbcode`: Migrate the old BBCode markup codes used in legacy Part-DB versions (< 1.0.0) to
   the new Markdown syntax
 * `partdb:attachments:clean-unused`: Remove all attachments which are not used by any database entry (e.g. orphaned
-  attachments)
+  attachments). Files directly in the `uploads/` folder (like the OAuth keys) and the SQLite database are never removed.
 * `partdb:cache:clear`: Clears all caches, so the next page load will be slower, but the cache will be rebuilt. This can
   maybe fix some issues when the cache was corrupted. This command is also needed after changing things in
   the `parameters.yaml` file or upgrading Part-DB.
@@ -90,10 +94,8 @@ The value of the environment variable is copied to the settings database, so the
 * `php bin/console doctrine:migrations:up-to-date`: Check if the database is up-to-date
 * `php bin/console partdb:database:check-sqlite-foreign-keys`: For SQLite databases only: check for rows that already
   violate a foreign key constraint (e.g. reference a deleted parent row), using SQLite's `PRAGMA foreign_key_check`.
-  SQLite does not enforce foreign keys unless `DATABASE_SQLITE_ENFORCE_FOREIGN_KEYS` is enabled (see the
-  [configuration documentation](../configuration.md)), so such inconsistent rows can otherwise accumulate silently.
-  Run this command before enabling that setting on an existing installation, to find out whether doing so would
-  immediately start rejecting operations on data that is already inconsistent. The command exits with a non-zero
+  Part-DB enforces foreign keys on SQLite, but databases created with Part-DB 2.x may still contain such inconsistent
+  rows, and operations on them may be rejected. The command exits with a non-zero
   status code if any violations were found, so it can be used in scripts. Use the `--fix` option to try to
   automatically resolve the found violations: rows referenced by a foreign key declared `ON DELETE CASCADE` are
   deleted (retroactively applying the cascade that would have happened had enforcement been on when the now-missing

@@ -41,11 +41,11 @@ declare(strict_types=1);
 
 namespace App\Entity\LabelSystem;
 
-use ApiPlatform\Doctrine\Orm\Filter\SearchFilter;
-use ApiPlatform\Metadata\ApiFilter;
+use ApiPlatform\Doctrine\Orm\Filter\ExactFilter;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
+use ApiPlatform\Metadata\QueryParameter;
 use ApiPlatform\OpenApi\Model\Operation;
 use App\Entity\Attachments\Attachment;
 use App\Repository\LabelProfileRepository;
@@ -85,7 +85,8 @@ use Symfony\Component\Validator\Constraints as Assert;
     ],
     paginationEnabled: false,
 )]
-#[ApiFilter(SearchFilter::class, properties: ['options.supported_element' => 'exact', 'show_in_dropdown' => 'exact'])]
+#[QueryParameter(key: 'options.supported_element', filter: new ExactFilter(), property: 'options.supported_element')]
+#[QueryParameter(key: 'show_in_dropdown', filter: new ExactFilter(), castToArray: false, castToNativeType: true, schema: ['type' => 'boolean'])]
 #[UniqueEntity(['name', 'options.supported_element'])]
 #[ORM\Entity(repositoryClass: LabelProfileRepository::class)]
 #[ORM\EntityListeners([TreeCacheInvalidationListener::class])]
@@ -130,6 +131,13 @@ class LabelProfile extends AttachmentContainingDBElement
         $this->attachments = new ArrayCollection();
         parent::__construct();
         $this->options = new LabelOptions();
+    }
+
+    public function __clone()
+    {
+        //Embeddables are shared by a shallow copy, so changes to the clone would also change the original profile
+        $this->options = clone $this->options;
+        parent::__clone();
     }
 
     public function getOptions(): LabelOptions

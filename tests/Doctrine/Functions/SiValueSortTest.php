@@ -28,6 +28,7 @@ use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use PHPUnit\Framework\Attributes\DataProvider;
 
+#[\PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations]
 final class SiValueSortTest extends AbstractDoctrineFunctionTestCase
 {
     public function testPostgreSQLGeneratesCaseExpression(): void
@@ -60,6 +61,8 @@ final class SiValueSortTest extends AbstractDoctrineFunctionTestCase
         $this->assertStringContainsString("REPLACE(part_name, ',', '.')", $sql);
         $this->assertStringContainsString('1e-12', $sql);
         $this->assertStringContainsString('1e6', $sql);
+        //Otherwise "M" would be treated as "m"
+        $this->assertStringContainsString("AS BINARY) = 'm'", $sql);
     }
 
     public function testSQLiteUsesSiValueFunction(): void

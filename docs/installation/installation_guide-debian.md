@@ -38,7 +38,7 @@ Otherwise some database migrations will not succeed.
 
 ### Install PHP and apache2
 
-Part-DB is written in [PHP](https://php.net) and therefore needs a PHP interpreter to run. Part-DB needs PHP 8.2 or
+Part-DB is written in [PHP](https://php.net) and therefore needs a PHP interpreter to run. Part-DB needs PHP 8.4 or
 higher. However, it is recommended to use the most recent version of PHP for performance reasons and future
 compatibility.
 
@@ -81,7 +81,7 @@ To build the front end (the user interface) Part-DB uses [yarn](https://yarnpkg.
 shipped versions are pretty old, we install new versions from the official Node.js repository:
 
 ```bash
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt install -y nodejs
 
 ```
@@ -165,17 +165,6 @@ A full list of configuration options can be  found [here](../configuration.md).
 > TRUSTED_HOSTS='^(part-db\.example\.invalid)$'
 > ```
 > See the [configuration options](../configuration.md) page for more information about `TRUSTED_HOSTS`.
-
-{: .note }
-> **If you are using the default SQLite database, it is recommended to enable `DATABASE_SQLITE_ENFORCE_FOREIGN_KEYS`
-> for a new installation.** SQLite does not enforce foreign key constraints by default. Add this to your
-> `.env.local`:
-> ```
-> DATABASE_SQLITE_ENFORCE_FOREIGN_KEYS=1
-> ```
-> Only do this for a fresh database. If you are reusing an existing SQLite database file, first run
-> `php bin/console partdb:database:check-sqlite-foreign-keys` to check it does not already contain rows that would
-> violate a foreign key constraint. See [Configuration](../configuration.md) for details.
 
 Please check that the configured base currency matches your mainly used currency, as
 this can not be changed after creating price information.

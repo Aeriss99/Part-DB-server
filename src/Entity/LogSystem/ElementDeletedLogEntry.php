@@ -34,7 +34,7 @@ use Doctrine\ORM\Mapping as ORM;
 #[ORM\Entity]
 class ElementDeletedLogEntry extends AbstractLogEntry implements TimeTravelInterface, LogWithCommentInterface, LogWithEventUndoInterface
 {
-    protected string $typeString = 'element_deleted';
+    public const string TYPE = 'element_deleted';
 
     use LogWithEventUndoTrait;
 
@@ -83,6 +83,18 @@ class ElementDeletedLogEntry extends AbstractLogEntry implements TimeTravelInter
     public function setOldData(array $old_data): self
     {
         $this->extra['o'] = $old_data;
+
+        return $this;
+    }
+
+    public function isOldDataComplete(): bool
+    {
+        return isset($this->extra['k']);
+    }
+
+    public function markOldDataComplete(): static
+    {
+        $this->extra['k'] = true;
 
         return $this;
     }

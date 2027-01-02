@@ -126,12 +126,13 @@ class PollinProvider implements InfoProviderInterface, URLHandlerInfoProviderInt
             ]
         ]);
 
+        //The content must be retrieved first, as the redirects are only known after the response was received
+        $content = $response->getContent();
+
         //The response must have us redirected to the product page
-        if ($response->getInfo('redirect_count') > 0) {
+        if ($response->getInfo('redirect_count') === 0) {
             throw new \RuntimeException("Could not resolve the product page for the given id!");
         }
-
-        $content = $response->getContent();
 
         return $this->parseProductPage($content);
     }
@@ -156,7 +157,7 @@ class PollinProvider implements InfoProviderInterface, URLHandlerInfoProviderInt
 
 
         //Parse purchase info
-        $purchaseInfo = new PurchaseInfoDTO('Pollin', $orderId, $this->parsePrices($dom), $productPageUrl);
+        $purchaseInfo = new PurchaseInfoDTO('Pollin', $orderId, $this->parsePrices($dom), $productPageUrl, prices_include_vat: true);
 
         return new PartDetailDTO(
             provider_key: self::PROVIDER_KEY,

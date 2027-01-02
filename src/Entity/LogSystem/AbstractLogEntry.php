@@ -29,6 +29,8 @@ use App\Entity\UserSystem\User;
 use Doctrine\ORM\Mapping as ORM;
 use App\Repository\LogEntryRepository;
 use Symfony\Component\Uid\Uuid;
+use Symfony\Contracts\Translation\TranslatableInterface;
+use Symfony\Contracts\Translation\TranslatorInterface;
 
 /**
  * This entity describes an entry in the event log.
@@ -38,15 +40,22 @@ use Symfony\Component\Uid\Uuid;
 #[ORM\Table('log')]
 #[ORM\InheritanceType('SINGLE_TABLE')]
 #[ORM\DiscriminatorColumn(name: 'type', type: 'smallint')]
-#[ORM\DiscriminatorMap([1 => 'UserLoginLogEntry', 2 => 'UserLogoutLogEntry', 3 => 'UserNotAllowedLogEntry', 4 => 'ExceptionLogEntry', 5 => 'ElementDeletedLogEntry', 6 => 'ElementCreatedLogEntry', 7 => 'ElementEditedLogEntry', 8 => 'ConfigChangedLogEntry', 9 => 'LegacyInstockChangedLogEntry', 10 => 'DatabaseUpdatedLogEntry', 11 => 'CollectionElementDeleted', 12 => 'SecurityEventLogEntry', 13 => 'PartStockChangedLogEntry'])]
+#[ORM\DiscriminatorMap([1 => 'UserLoginLogEntry', 2 => 'UserLogoutLogEntry', 3 => 'UserNotAllowedLogEntry', 4 => 'ExceptionLogEntry', 5 => 'ElementDeletedLogEntry', 6 => 'ElementCreatedLogEntry', 7 => 'ElementEditedLogEntry', 8 => 'ConfigChangedLogEntry', 9 => 'LegacyInstockChangedLogEntry', 10 => 'DatabaseUpdatedLogEntry', 11 => 'CollectionElementDeleted', 12 => 'SecurityEventLogEntry', 13 => 'PartStockChangedLogEntry', 14 => 'LoginFailedLogEntry'])]
 #[ORM\Index(name: 'log_idx_type', columns: ['type'])]
 #[ORM\Index(name: 'log_idx_type_target', columns: ['type', 'target_type', 'target_id'])]
+#[ORM\Index(name: 'log_idx_target_datetime', columns: ['target_type', 'target_id', 'datetime'])]
 #[ORM\Index(name: 'log_idx_datetime', columns: ['datetime'])]
 #[ORM\Index(name: 'log_idx_access_method', columns: ['access_method'])]
 #[ORM\Index(name: 'log_idx_request_id', columns: ['request_id'])]
 #[ORM\Index(name: 'log_idx_transaction_id', columns: ['transaction_id'])]
-abstract class AbstractLogEntry extends AbstractDBElement
+abstract class AbstractLogEntry extends AbstractDBElement implements TranslatableInterface
 {
+    /** @var string The type of this log entry, aka the description what has happened.
+     * The mapping between the log entry class and the discriminator column is done by doctrine.
+     * Each subclass must override this and needs a translation for "log.type.TYPE".
+     */
+    public const string TYPE = 'unknown';
+
     /** @var User|null The user which has caused this log entry
      */
     #[ORM\ManyToOne(targetEntity: User::class, fetch: 'EAGER')]
@@ -97,12 +106,6 @@ abstract class AbstractLogEntry extends AbstractDBElement
      */
     #[ORM\Column(name: 'transaction_id', type: 'uuid', nullable: true)]
     protected ?Uuid $transaction_id = null;
-
-    /** @var string The type of this log entry, aka the description what has happened.
-     * The mapping between the log entry class and the discriminator column is done by doctrine.
-     * Each subclass should override this string to specify a better string.
-     */
-    protected string $typeString = 'unknown';
 
     /** @var array The extra data in raw (short form) saved in the DB
      */
@@ -296,7 +299,7 @@ abstract class AbstractLogEntry extends AbstractDBElement
      */
     public function setLevelString(string $level): self
     {
-        LogLevel::fromPSR3LevelString($level);
+        $this->level = LogLevel::fromPSR3LevelString($level);
         return $this;
     }
 
@@ -305,7 +308,24 @@ abstract class AbstractLogEntry extends AbstractDBElement
      */
     public function getType(): string
     {
-        return $this->typeString;
+        return static::TYPE;
+    }
+
+    /**
+     * Returns the translation key for the general label of this log entry class. In contrast to trans(), this does not
+     * need an instance, and therefore does not contain details about a specific entry.
+     */
+    public static function getTypeLabelKey(): string
+    {
+        return 'log.type.'.static::TYPE;
+    }
+
+    /**
+     * Translates the type of this log entry.
+     */
+    public function trans(TranslatorInterface $translator, ?string $locale = null): string
+    {
+        return $translator->trans('log.type.'.$this->getType(), locale: $locale);
     }
 
     /**

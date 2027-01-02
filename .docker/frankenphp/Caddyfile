@@ -6,7 +6,6 @@
 	}
 
 	# https://caddyserver.com/docs/caddyfile/directives#sorting-algorithm
-	order mercure after encode
 	order vulcain after reverse_proxy
 	order php_server before file_server
 }
@@ -29,21 +28,6 @@
 	root * /app/public
 	encode zstd br gzip
 
-	mercure {
-		# Transport to use (default to Bolt)
-		transport_url {$MERCURE_TRANSPORT_URL:bolt:///data/mercure.db}
-		# Publisher JWT key
-		publisher_jwt {env.MERCURE_PUBLISHER_JWT_KEY} {env.MERCURE_PUBLISHER_JWT_ALG}
-		# Subscriber JWT key
-		subscriber_jwt {env.MERCURE_SUBSCRIBER_JWT_KEY} {env.MERCURE_SUBSCRIBER_JWT_ALG}
-		# Allow anonymous subscribers (double-check that it's what you want)
-		anonymous
-		# Enable the subscription API (double-check that it's what you want)
-		subscriptions
-		# Extra directives
-		{$MERCURE_EXTRA_DIRECTIVES}
-	}
-
 	vulcain
 
 	{$CADDY_SERVER_EXTRA_DIRECTIVES}
@@ -59,6 +43,11 @@
 	# SVG files get a slightly different CSP because they can embed resources and must not be framed.
 	@svg path *.svg *.svg.gz *.svg.br
 	header @svg Content-Security-Policy "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; sandbox;"
+
+	# The page Swagger UI redirects to after the OAuth2 login of the API documentation has to run its script, and to reach
+	# the documentation in the window that opened it. Neither is possible with the sandbox of the general rule.
+	@swagger_oauth_redirect path */oauth2-redirect.html
+	header @swagger_oauth_redirect Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none';"
 
 	# Webpack bundles can be started as web workers (e.g. the occt-import-js worker of the 3D model viewer),
 	# and a worker is governed by the CSP of its own script response, not by the one of the page. So the

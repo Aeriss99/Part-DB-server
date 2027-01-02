@@ -22,8 +22,12 @@ declare(strict_types=1);
 
 namespace App\Services\AdminPages\Extension;
 
+use Symfony\Component\Validator\Validator\ValidatorInterface;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use App\Validator\Constraints\NoLockout;
 use App\Entity\UserSystem\Group;
 use App\Services\AdminPages\AbstractAdminPageExtension;
+use App\Security\RecentLoginChecker;
 use App\Services\UserSystem\PermissionPresetsHelper;
 use App\Services\UserSystem\PermissionSchemaUpdater;
 use Doctrine\ORM\EntityManagerInterface;
@@ -48,6 +52,8 @@ final class GroupAdminExtension extends AbstractAdminPageExtension
         private readonly PermissionPresetsHelper $permissionPresetsHelper,
         private readonly PermissionSchemaUpdater $permissionSchemaUpdater,
         private readonly EntityManagerInterface $em,
+        private readonly ValidatorInterface $validator,
+        private readonly RecentLoginChecker $recentLoginChecker,
     ) {
     }
 
@@ -57,7 +63,7 @@ final class GroupAdminExtension extends AbstractAdminPageExtension
             throw new \InvalidArgumentException('Expected ' . Group::class . ', got ' . $entity::class . '.');
         }
 
-        $this->requireFullAuth();
+        $this->recentLoginChecker->denyUnlessRecentLogin();
         $this->permissionSchemaUpdater->groupUpgradeSchemaRecursively($entity);
 
         if ($request->request->has('permission_preset')) {
@@ -65,11 +71,22 @@ final class GroupAdminExtension extends AbstractAdminPageExtension
                 throw new AccessDeniedException();
             }
             if ($this->csrfTokenManager->isTokenValid(new CsrfToken('group'.$entity->getID(), (string) $request->request->get('_token')))) {
-                $this->permissionPresetsHelper->applyPreset($entity, (string) $request->request->get('permission_preset'));
-                $this->em->flush();
+                $preset = (string) $request->request->get('permission_preset');
+                if (!in_array($preset, PermissionPresetsHelper::PRESETS, true)) {
+                    throw new BadRequestHttpException('Unknown permission preset.');
+                }
+                $this->permissionPresetsHelper->applyPreset($entity, $preset);
+
                 /** @var Session $session */
                 $session = $this->requestStack->getSession();
-                $session->getFlashBag()->add('success', 'user.edit.permission_success');
+                //Users must not remove their own permission to edit permissions
+                if (count($this->validator->validate($entity, new NoLockout())) > 0) {
+                    $this->em->refresh($entity);
+                    $session->getFlashBag()->add('error', 'validator.noLockout');
+                } else {
+                    $this->em->flush();
+                    $session->getFlashBag()->add('success', 'user.edit.permission_success');
+                }
             } else {
                 /** @var Session $session */
                 $session = $this->requestStack->getSession();
@@ -84,14 +101,27 @@ final class GroupAdminExtension extends AbstractAdminPageExtension
 
     public function beforeNew(Request $request): ?Response
     {
-        $this->requireFullAuth();
+        $this->recentLoginChecker->denyUnlessRecentLogin();
 
         return null;
     }
 
+    public function onClone(object $clone): void
+    {
+        if (!$clone instanceof Group) {
+            throw new \InvalidArgumentException('Expected ' . Group::class . ', got ' . $clone::class . '.');
+        }
+
+        //The permission fields are disabled for these users, so the copied permissions would be granted without a check
+        if (!$this->authChecker->isGranted('edit_permissions', $clone)) {
+            $clone->getPermissions()->resetPermissions();
+            $clone->setParent(null);
+        }
+    }
+
     public function beforeDelete(object $entity, Request $request): ?Response
     {
-        $this->requireFullAuth();
+        $this->recentLoginChecker->denyUnlessRecentLogin();
 
         return null;
     }
@@ -111,12 +141,5 @@ final class GroupAdminExtension extends AbstractAdminPageExtension
         }
 
         return true;
-    }
-
-    private function requireFullAuth(): void
-    {
-        if (!$this->authChecker->isGranted('IS_AUTHENTICATED_FULLY_IN_BROWSER')) {
-            throw new AccessDeniedException('Full authentication required.');
-        }
     }
 }

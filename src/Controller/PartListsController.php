@@ -52,6 +52,7 @@ use Symfony\Component\Form\FormInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsCsrfTokenValid;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 use function Symfony\Component\Translation\t;
@@ -85,9 +86,12 @@ class PartListsController extends AbstractController
     }
 
     #[Route(path: '/table/action', name: 'table_action', methods: ['POST'])]
+    #[IsCsrfTokenValid('table_action', '_token')]
     public function tableAction(Request $request, PartsTableActionHandler $actionHandler): Response
     {
-        $this->denyAccessUnlessGranted('@parts.edit');
+        //Actions like exporting or generating labels only need read access. The permissions for all other actions are checked
+        //by the action handler, or by the page the user is redirected to.
+        $this->denyAccessUnlessGranted('@parts.read');
 
         $redirect = $request->request->get('redirect_back');
         $ids = $request->request->get('ids');
@@ -95,25 +99,23 @@ class PartListsController extends AbstractController
         $target = $request->request->get('target');
         $redirectResponse = null;
 
-        if (!$this->isCsrfTokenValid('table_action', $request->request->get('_token'))) {
-            $this->addFlash('error', 'csfr_invalid');
+        $parts = null !== $ids ? $actionHandler->idStringToArray($ids) : [];
 
-            return $this->safeRedirect($redirect, 'parts_show_all');
-        }
-
-        if (null === $action || null === $ids) {
+        if (null === $action || [] === $parts) {
             $this->addFlash('error', 'part.table.actions.no_params_given');
         } else {
             $errors = [];
 
-            $parts = $actionHandler->idStringToArray($ids);
             $redirectResponse = $actionHandler->handleAction($action, $parts, $target ? (int) $target : null, $redirect, $errors);
 
             //Save changes
             $this->entityManager->flush();
 
             if (count($errors) === 0) {
-                $this->addFlash('success', 'part.table.actions.success');
+                //If the user is redirected to another page, nothing was done yet
+                if ($redirectResponse === null) {
+                    $this->addFlash('success', 'part.table.actions.success');
+                }
             } else {
                 $this->addFlash('error', t('part.table.actions.error', ['%count%' => count($errors)]));
                 //Create a flash message for each error
@@ -198,7 +200,7 @@ class PartListsController extends AbstractController
                 try {
                     return $table->getResponse();
                 } catch (DriverException $driverException) {
-                    if ($driverException->getCode() === 1139) {
+                    if (InvalidRegexException::isRegexError($driverException)) {
                         //Convert the driver exception to InvalidRegexException so it has the same hanlder as for SQLite
                         throw InvalidRegexException::fromDriverException($driverException);
                     } else {

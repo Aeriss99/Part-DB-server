@@ -47,6 +47,7 @@ use App\Mcp\DTO\Filters\DateTimeFilterInput;
 use App\Mcp\DTO\Filters\EntityFilterInput;
 use App\Mcp\DTO\Filters\NumberFilterInput;
 use App\Mcp\DTO\Filters\TextFilterInput;
+use App\Repository\PartRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 use Mcp\Schema\Result\CallToolResult;
@@ -62,8 +63,8 @@ final class AdvancedSearchPartsProcessor implements ProcessorInterface
 {
     use McpToolErrorHandling;
 
-    private const DEFAULT_LIMIT = 50;
-    private const MAX_LIMIT = 200;
+    public const DEFAULT_LIMIT = 50;
+    public const MAX_LIMIT = 200;
 
     /** @var array<string, string> Allowed orderBy values mapped to their DQL property */
     private const ORDER_BY_FIELDS = [
@@ -95,7 +96,8 @@ final class AdvancedSearchPartsProcessor implements ProcessorInterface
             $filter = ($this->partFilterFactory)();
             $this->applyFilters($filter, $data);
 
-            $qb = $this->entityManager->getRepository(Part::class)->createQueryBuilder('part');
+            $repository = $this->entityManager->getRepository(Part::class);
+            $qb = $repository->createQueryBuilder('part');
             try {
                 //The constraint classes behind PartFilter throw a plain RuntimeException for an invalid
                 //operator/missing BETWEEN bound - translate that into the same caller-actionable error reporting
@@ -116,7 +118,10 @@ final class AdvancedSearchPartsProcessor implements ProcessorInterface
             }
             $qb->setMaxResults($limit);
 
-            return $qb->getQuery()->getResult();
+            $parts = $qb->getQuery()->getResult();
+            $repository->preloadAssociations($parts, PartRepository::SERIALIZED_ASSOCIATIONS);
+
+            return $parts;
         });
     }
 
@@ -277,7 +282,12 @@ final class AdvancedSearchPartsProcessor implements ProcessorInterface
             throw new BadRequestHttpException(sprintf('Invalid orderDirection "%s". Valid values are: ASC, DESC', $direction));
         }
 
+        $direction = $direction === 'DESC' ? \SortDirection::Descending : \SortDirection::Ascending;
         $qb->addOrderBy(self::ORDER_BY_FIELDS[$orderBy], $direction);
+        //Parts with equal values would have no defined order otherwise
+        if ($orderBy !== 'id') {
+            $qb->addOrderBy('part.id', $direction);
+        }
     }
 
     /**

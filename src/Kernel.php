@@ -18,12 +18,14 @@ declare(strict_types=1);
  *  GNU Affero General Public License for more details.
  *
  *  You should have received a copy of the GNU Affero General Public License
- *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 namespace App;
 
 use App\DependencyInjection\AIPlatformContractPass;
+use App\DependencyInjection\StripProjectDirFromConfigReferencePass;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
+use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 
@@ -34,5 +36,15 @@ class Kernel extends BaseKernel
     protected function build(ContainerBuilder $container): void
     {
         $container->addCompilerPass(new AIPlatformContractPass());
+        //Low priority, so that it runs after Symfony has dumped the config reference files
+        $container->addCompilerPass(new StripProjectDirFromConfigReferencePass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, -1000);
+    }
+
+    /**
+     * @return list<string> An array of allowed values for APP_ENV
+     */
+    private function getAllowedEnvs(): array
+    {
+        return ['prod', 'dev', 'test', 'docker'];
     }
 }

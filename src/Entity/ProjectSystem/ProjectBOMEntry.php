@@ -22,9 +22,8 @@ declare(strict_types=1);
 
 namespace App\Entity\ProjectSystem;
 
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Doctrine\Orm\Filter\RangeFilter;
-use ApiPlatform\Metadata\ApiFilter;
+use App\Validator\Constraints\FiniteNumber;
+use ApiPlatform\Doctrine\Orm\Filter\ComparisonFilter;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
@@ -32,9 +31,13 @@ use ApiPlatform\Metadata\GetCollection;
 use ApiPlatform\Metadata\Link;
 use ApiPlatform\Metadata\Patch;
 use ApiPlatform\Metadata\Post;
+use ApiPlatform\Metadata\QueryParameter;
 use ApiPlatform\OpenApi\Model\Operation;
 use ApiPlatform\Serializer\Filter\PropertyFilter;
+use App\ApiPlatform\Filter\EntityFilter;
 use App\ApiPlatform\Filter\LikeFilter;
+use App\ApiPlatform\Filter\MultiSortFilter;
+use App\ApiPlatform\Filter\NumericFilter;
 use App\Entity\Contracts\TimeStampableInterface;
 use App\Validator\UniqueValidatableInterface;
 use Doctrine\DBAL\Types\Types;
@@ -44,11 +47,13 @@ use App\Entity\Parts\Part;
 use App\Entity\PriceInformations\Currency;
 use App\Validator\Constraints\BigDecimal\BigDecimalPositive;
 use App\Validator\Constraints\Selectable;
+use App\Helpers\AmountHelper;
 use Brick\Math\BigDecimal;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Bridge\Doctrine\Validator\Constraints\UniqueEntity;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 use Symfony\Component\Validator\Context\ExecutionContextInterface;
@@ -78,17 +83,20 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
     normalizationContext: ['groups' => ['bom_entry:read', 'api:basic:read'], 'openapi_definition_name' => 'Read'],
     denormalizationContext: ['groups' => ['bom_entry:write', 'api:basic:write'], 'openapi_definition_name' => 'Write'],
 )]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(LikeFilter::class, properties: ["name", "comment", 'mountnames'])]
-#[ApiFilter(RangeFilter::class, properties: ['quantity'])]
-#[ApiFilter(OrderFilter::class, properties: ['name', 'id', 'addedDate', 'lastModified', 'quantity'])]
+#[QueryParameter(key: 'properties', filter: new PropertyFilter())]
+#[QueryParameter(key: ':property', filter: EntityFilter::class, properties: ['part', 'project'])]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['name', 'comment', 'mountnames'])]
+#[QueryParameter(key: ':property', filter: new ComparisonFilter(new NumericFilter()), properties: ['quantity'])]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['name', 'id', 'addedDate', 'lastModified', 'quantity'])]
 //Only for the API, which writes single entries. The forms and imports validate the whole BOM of the project instead
 //(see Project::$bom_entries), as a check against the database would fail for entries replaced in the same request.
 #[UniqueEntity(fields: ['project', 'part'], message: 'project.bom_entry.part_already_in_bom', errorPath: 'part', groups: ['bom_entry_api'])]
+#[DiscriminatorMapType('project_bom_entry', class: AbstractDBElement::class)]
 class ProjectBOMEntry extends AbstractDBElement implements UniqueValidatableInterface, TimeStampableInterface
 {
     use TimestampTrait;
 
+    #[FiniteNumber(groups: ['Default', 'project_bom'])]
     #[Assert\Positive(groups: ['Default', 'project_bom'])]
     #[ORM\Column(name: 'quantity', type: Types::FLOAT)]
     #[Groups(['bom_entry:read', 'bom_entry:write', 'import', 'simple', 'extended', 'full', 'mcp_project_details:read'])]
@@ -147,6 +155,7 @@ class ProjectBOMEntry extends AbstractDBElement implements UniqueValidatableInte
     #[ORM\ManyToOne(targetEntity: Currency::class)]
     #[ORM\JoinColumn]
     #[Selectable(groups: ['Default', 'project_bom'])]
+    #[Groups(['bom_entry:read', 'bom_entry:write', 'mcp_project_details:read'])]
     protected ?Currency $price_currency = null;
 
     /**
@@ -176,7 +185,7 @@ class ProjectBOMEntry extends AbstractDBElement implements UniqueValidatableInte
 
     public function setQuantity(float $quantity): self
     {
-        $this->quantity = $quantity;
+        $this->quantity = AmountHelper::round($quantity);
         return $this;
     }
 
@@ -258,6 +267,11 @@ class ProjectBOMEntry extends AbstractDBElement implements UniqueValidatableInte
      */
     public function setPrice(?BigDecimal $price): void
     {
+        //Only change the object, if the value changes, so that doctrine does not detect it as changed.
+        if ($price !== null && $this->price !== null && $price->isEqualTo($this->price)) {
+            return;
+        }
+
         $this->price = $price;
     }
 

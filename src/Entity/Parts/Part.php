@@ -23,11 +23,9 @@ declare(strict_types=1);
 namespace App\Entity\Parts;
 
 use ApiPlatform\Doctrine\Common\Filter\DateFilterInterface;
-use ApiPlatform\Doctrine\Orm\Filter\BooleanFilter;
+use ApiPlatform\Doctrine\Orm\Filter\ComparisonFilter;
 use ApiPlatform\Doctrine\Orm\Filter\DateFilter;
-use ApiPlatform\Doctrine\Orm\Filter\OrderFilter;
-use ApiPlatform\Doctrine\Orm\Filter\RangeFilter;
-use ApiPlatform\Metadata\ApiFilter;
+use ApiPlatform\Doctrine\Orm\Filter\ExactFilter;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Delete;
 use ApiPlatform\Metadata\Get;
@@ -36,16 +34,21 @@ use ApiPlatform\Metadata\McpTool;
 use ApiPlatform\Metadata\McpToolCollection;
 use ApiPlatform\Metadata\Patch;
 use ApiPlatform\Metadata\Post;
+use ApiPlatform\Metadata\QueryParameter;
 use ApiPlatform\Serializer\Filter\PropertyFilter;
 use App\ApiPlatform\Filter\EntityFilter;
 use App\ApiPlatform\Filter\LikeFilter;
+use App\ApiPlatform\Filter\MultiSortFilter;
+use App\ApiPlatform\Filter\NumericFilter;
 use App\ApiPlatform\Filter\PartStoragelocationFilter;
 use App\ApiPlatform\Filter\TagFilter;
-use App\DataTables\Filters\PartSearchFilter;
+use App\ApiPlatform\OrderdetailPropertyNameConverter;
 use App\Entity\Attachments\Attachment;
 use App\Entity\Attachments\AttachmentContainingDBElement;
+use App\Entity\Contracts\HasParametersInterface;
 use App\Entity\Attachments\PartAttachment;
 use App\Entity\Attribute\EntityConfig;
+use App\Entity\Base\AbstractDBElement;
 use App\Entity\EDA\EDAPartInfo;
 use App\Entity\InfoProviderSystem\BulkInfoProviderImportJobPart;
 use App\Entity\Parameters\ParametersTrait;
@@ -65,8 +68,10 @@ use App\Mcp\DTO\AdvancedPartSearchInput;
 use App\Mcp\DTO\CreatePartInput;
 use App\Mcp\DTO\DeletePartInput;
 use App\Mcp\DTO\ElementByIdInput;
+use App\Mcp\DTO\PartSearchInput;
 use App\Mcp\DTO\StocktakePartLotInput;
 use App\Mcp\DTO\UpdatePartInput;
+use App\Mcp\DTO\MovePartStockInput;
 use App\Mcp\DTO\WithdrawPartStockInput;
 use App\Repository\PartRepository;
 use App\State\Mcp\AddPartAttachmentProcessor;
@@ -82,12 +87,15 @@ use App\State\Mcp\SearchPartsProcessor;
 use App\State\Mcp\StocktakePartLotProcessor;
 use App\State\Mcp\UpdatePartInputProvider;
 use App\State\Mcp\UpdatePartProcessor;
+use App\State\Mcp\MovePartStockProcessor;
 use App\State\Mcp\WithdrawPartStockProcessor;
+use App\State\PartCollectionProvider;
 use App\Validator\Constraints\UniqueObjectCollection;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 use SortDirection;
+use Symfony\Component\Serializer\Attribute\DiscriminatorMapType;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 use Symfony\Component\Validator\Context\ExecutionContextInterface;
@@ -121,11 +129,12 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
                 'pricedetail:read',
                 'parameter:read',
                 'attachment:read',
-                'eda_info:read'
+                'eda_info:read',
+                'part_assoc:read'
             ],
-            'openapi_definition_name' => 'Read',
+            'openapi_definition_name' => 'Standalone-Read',
         ], security: 'is_granted("read", object)'),
-        new GetCollection(security: 'is_granted("@parts.read")'),
+        new GetCollection(security: 'is_granted("@parts.read")', provider: PartCollectionProvider::class),
         new Post(securityPostDenormalize: 'is_granted("create", object)'),
         new Patch(security: 'is_granted("edit", object)'),
         new Delete(security: 'is_granted("delete", object)'),
@@ -135,10 +144,10 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
     mcp: [
         'search_parts' => new McpToolCollection(
             title: "Search parts by keyword",
-            description: 'Search for parts',
+            description: 'Search for parts by a keyword. The results are sorted by name and are capped at "limit" (default 50, max 200). If exactly that many parts are returned, there are probably more matches, so use a more specific keyword or advanced_search_parts.',
             annotations: ['readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false],
             security: 'is_granted("@parts.read")',
-            input: PartSearchFilter::class,
+            input: PartSearchInput::class,
             processor: SearchPartsProcessor::class
         ),
         'advanced_search_parts' => new McpToolCollection(
@@ -156,7 +165,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
             description: 'Get detailed information about a specific part by its database ID',
             annotations: ['readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false],
             normalizationContext: [
-                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read'],
+                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read', 'part_assoc:read'],
                 'item_uri_template' => '/api/parts/{id}',
             ],
             security: 'is_granted("@parts.read")',
@@ -182,7 +191,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
             description: 'Create a new part in the inventory. Only "name" is required; every other field is optional and, if omitted, the part is created with its normal default value for that field. Supports nested stock lots, parameters, orderdetails (with price breaks), associated parts, EDA info, and linking the part to the external info provider (providerKey/providerId/providerUrl) it was sourced from in a single call. Attachments can not be set here - use add_part_attachment after creating the part.',
             annotations: ['readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => false, 'openWorldHint' => false],
             normalizationContext: [
-                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read'],
+                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read', 'part_assoc:read'],
                 'item_uri_template' => '/api/parts/{id}',
             ],
             security: 'is_granted("@parts.create")',
@@ -193,10 +202,10 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
         ),
         'update_part' => new McpTool(
             title: 'Update an existing part',
-            description: 'Update an existing part by its database ID. Only the fields you actually provide are changed; any field you omit is left completely untouched, including nested collections (partLots, parameters, orderdetails, associatedPartsAsOwner) - provide an item\'s "id" to update it, omit "id" to create a new one, and omit a previously-existing item entirely to remove it. To change a lot\'s stock amount use the withdraw_part_stock/add_part_stock/stocktake_part_lot tools instead - "amount" may only be set here when creating a brand-new lot. providerKey/providerId can be used to link or unlink the part to an external info provider (set both to link, both to null to unlink - they must be changed together).',
-            annotations: ['readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => false, 'openWorldHint' => false],
+            description: 'Update an existing part by its database ID. Only the fields you actually provide are changed; any field you omit is left completely untouched, including nested collections (partLots, parameters, orderdetails, associatedPartsAsOwner) - for a given collection, provide an item\'s "id" to update it (fields you omit stay unchanged), omit "id" to create a new one, and omit a previously-existing item entirely to remove it. To change a lot\'s stock amount use the withdraw_part_stock/add_part_stock/stocktake_part_lot tools instead - "amount" may only be set here when creating a brand-new lot. providerKey/providerId can be used to link or unlink the part to an external info provider (set both to link, both to null to unlink - they must be changed together).',
+            annotations: ['readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => false, 'openWorldHint' => false],
             normalizationContext: [
-                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read'],
+                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read', 'part_assoc:read'],
                 'item_uri_template' => '/api/parts/{id}',
             ],
             security: 'is_granted("@parts.edit")',
@@ -220,7 +229,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
             description: 'Withdraw (remove) a given amount of stock from a part lot by its database ID, e.g. because parts were used up. Returns the updated part.',
             annotations: ['readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => false, 'openWorldHint' => false],
             normalizationContext: [
-                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read'],
+                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read', 'part_assoc:read'],
                 'item_uri_template' => '/api/parts/{id}',
             ],
             security: 'is_granted("@parts_stock.withdraw")',
@@ -233,7 +242,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
             description: 'Add an attachment (picture, datasheet, ...) to a part by its database ID, either from a URL or from base64-encoded file data. A URL attachment just links to the file unless download is true, in which case Part-DB downloads and stores a local copy (only if downloads are enabled in the server settings). attachmentTypeId is required; use list_attachment_types to find one. If the attachment is a picture and the part has no main picture yet, it becomes the main picture; pass setAsMainPicture: true to make it the main picture anyway. Returns the updated part, including the new attachment\'s ID.',
             annotations: ['readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => false, 'openWorldHint' => true],
             normalizationContext: [
-                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read'],
+                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read', 'part_assoc:read'],
                 'item_uri_template' => '/api/parts/{id}',
             ],
             security: 'is_granted("@parts.edit")',
@@ -246,7 +255,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
             description: 'Add a given amount of stock to a part lot by its database ID, e.g. because new parts arrived. Returns the updated part.',
             annotations: ['readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => false, 'openWorldHint' => false],
             normalizationContext: [
-                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read'],
+                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read', 'part_assoc:read'],
                 'item_uri_template' => '/api/parts/{id}',
             ],
             security: 'is_granted("@parts_stock.add")',
@@ -254,12 +263,25 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
             validate: true,
             processor: AddPartStockProcessor::class
         ),
+        'move_part_stock' => new McpTool(
+            title: 'Move stock between part lots',
+            description: 'Move a given amount of stock from a part lot to another lot of the same part (e.g. because it was moved to another storage location), both given by their database ID. The target lot must already exist. Returns the updated part.',
+            annotations: ['readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => false, 'openWorldHint' => false],
+            normalizationContext: [
+                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read', 'part_assoc:read'],
+                'item_uri_template' => '/api/parts/{id}',
+            ],
+            security: 'is_granted("@parts_stock.move")',
+            input: MovePartStockInput::class,
+            validate: true,
+            processor: MovePartStockProcessor::class
+        ),
         'stocktake_part_lot' => new McpTool(
             title: 'Perform a stocktake on a part lot',
             description: 'Set a part lot\'s stock to a known actual amount (a "stocktake"/inventory count), clearing its unknown-instock flag if set. Returns the updated part.',
             annotations: ['readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => true, 'openWorldHint' => false],
             normalizationContext: [
-                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read'],
+                'groups' => ['part:read', 'provider_reference:read', 'api:basic:read', 'part_lot:read', 'orderdetail:read', 'pricedetail:read', 'parameter:read', 'attachment:read', 'eda_info:read', 'part_assoc:read'],
                 'item_uri_template' => '/api/parts/{id}',
             ],
             security: 'is_granted("@parts_stock.stocktake")',
@@ -269,16 +291,17 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
         ),
     ],
 )]
-#[ApiFilter(PropertyFilter::class)]
-#[ApiFilter(EntityFilter::class, properties: ["category", "footprint", "manufacturer", "partUnit", "partCustomState"])]
-#[ApiFilter(PartStoragelocationFilter::class, properties: ["storage_location"])]
-#[ApiFilter(LikeFilter::class, properties: ["name", "comment", "description", "ipn", "manufacturer_product_number"])]
-#[ApiFilter(TagFilter::class, properties: ["tags"])]
-#[ApiFilter(BooleanFilter::class, properties: ["favorite", "needs_review"])]
-#[ApiFilter(RangeFilter::class, properties: ["mass", "minamount"])]
-#[ApiFilter(DateFilter::class, strategy: DateFilterInterface::EXCLUDE_NULL)]
-#[ApiFilter(OrderFilter::class, properties: ['name', 'id', 'addedDate', 'lastModified'])]
-class Part extends AttachmentContainingDBElement
+#[QueryParameter(key: 'properties', filter: new PropertyFilter(nameConverter: new OrderdetailPropertyNameConverter()))]
+#[QueryParameter(key: ':property', filter: EntityFilter::class, properties: ['category', 'footprint', 'manufacturer', 'partUnit', 'partCustomState'])]
+#[QueryParameter(key: 'storage_location', filter: PartStoragelocationFilter::class)]
+#[QueryParameter(key: ':property', filter: new LikeFilter(), properties: ['name', 'comment', 'description', 'ipn', 'gtin', 'manufacturer_product_number'])]
+#[QueryParameter(key: 'tags', filter: new TagFilter())]
+#[QueryParameter(key: ':property', filter: new ExactFilter(), properties: ['favorite', 'needs_review'], castToArray: false, castToNativeType: true, schema: ['type' => 'boolean'])]
+#[QueryParameter(key: ':property', filter: new ComparisonFilter(new NumericFilter()), properties: ['mass', 'minamount'])]
+#[QueryParameter(key: ':property', filter: new DateFilter(), properties: ['addedDate', 'lastModified'], filterContext: DateFilterInterface::EXCLUDE_NULL)]
+#[QueryParameter(key: 'order', filter: new MultiSortFilter(), properties: ['name', 'id', 'addedDate', 'lastModified'])]
+#[DiscriminatorMapType('part', class: AbstractDBElement::class)]
+class Part extends AttachmentContainingDBElement implements HasParametersInterface
 {
     use AdvancedPropertyTrait;
     //use MasterAttachmentTrait;
@@ -366,11 +389,18 @@ class Part extends AttachmentContainingDBElement
         $this->tagEntities = new ArrayCollection($this->tagEntities->toArray());
 
         if ($this->id) {
+            //A project can only have one build part, and the BOM entries still belong to the original part
+            $this->built_project = null;
+            $this->project_bom_entries = new ArrayCollection();
+
             //Deep clone part lots
             $lots = $this->partLots;
             $this->partLots = new ArrayCollection();
             foreach ($lots as $lot) {
-                $this->addPartLot(clone $lot);
+                $new_lot = clone $lot;
+                //The barcode is printed on the original lot and must be unique
+                $new_lot->setUserBarcode(null);
+                $this->addPartLot($new_lot);
             }
 
             //Deep clone order details
@@ -380,12 +410,7 @@ class Part extends AttachmentContainingDBElement
                 $this->addOrderdetail(clone $orderdetail);
             }
 
-            //Deep clone parameters
-            $parameters = $this->parameters;
-            $this->parameters = new ArrayCollection();
-            foreach ($parameters as $parameter) {
-                $this->addParameter(clone $parameter);
-            }
+            $this->cloneParameters();
 
             //Deep clone the owned part associations (the owned ones make not much sense without the owner)
             $ownedAssociations = $this->associated_parts_as_owner;

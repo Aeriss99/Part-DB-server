@@ -45,8 +45,7 @@ final class EnsureSAMLUserForSAMLLoginCheckerTest extends WebTestCase
     {
         $local_user = new User();
 
-        $saml_token = $this->createMock(SamlToken::class);
-        $saml_token->method('getUser')->willReturn($local_user);
+        $saml_token = new SamlToken($local_user, 'main', [], []);
 
         $event = new AuthenticationSuccessEvent($saml_token);
 
@@ -59,7 +58,7 @@ final class EnsureSAMLUserForSAMLLoginCheckerTest extends WebTestCase
     {
         $saml_user = (new User())->setSamlUser(true);
 
-        $saml_token = $this->createMock(UsernamePasswordToken::class);
+        $saml_token = $this->createStub(UsernamePasswordToken::class);
         $saml_token->method('getUser')->willReturn($saml_user);
 
         $event = new AuthenticationSuccessEvent($saml_token);

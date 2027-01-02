@@ -46,17 +46,32 @@ final class PricedetailTest extends TestCase
         $this->assertSame('0.00810', (string) $pricedetail->getPricePerUnit());
     }
 
+    public function testSetPriceKeepsObjectIfValueIsUnchanged(): void
+    {
+        $pricedetail = new Pricedetail();
+        //SQLite returns prices without trailing zeros
+        $loaded_price = BigDecimal::of('0.1');
+        (new \ReflectionProperty(Pricedetail::class, 'price'))->setValue($pricedetail, $loaded_price);
+
+        //Doctrine compares objects by identity, so the object must stay the same, if the value does not change
+        $pricedetail->setPrice(BigDecimal::of('0.10000'));
+        $this->assertSame($loaded_price, $pricedetail->getPrice());
+
+        $pricedetail->setPrice(BigDecimal::of('0.2'));
+        $this->assertSame('0.20000', (string) $pricedetail->getPrice());
+    }
+
     public function testGetPriceRelatedQuantity(): void
     {
         $pricedetail = new Pricedetail();
-        $part = $this->createMock(Part::class);
+        $part = $this->createStub(Part::class);
         $part->method('useFloatAmount')->willReturn(false);
-        $orderdetail = $this->createMock(Orderdetail::class);
+        $orderdetail = $this->createStub(Orderdetail::class);
         $orderdetail->method('getPart')->willReturn($part);
 
-        $part2 = $this->createMock(Part::class);
+        $part2 = $this->createStub(Part::class);
         $part2->method('useFloatAmount')->willReturn(true);
-        $orderdetail2 = $this->createMock(Orderdetail::class);
+        $orderdetail2 = $this->createStub(Orderdetail::class);
         $orderdetail2->method('getPart')->willReturn($part2);
 
         //By default a price detail returns 1
@@ -77,14 +92,14 @@ final class PricedetailTest extends TestCase
     public function testGetMinDiscountQuantity(): void
     {
         $pricedetail = new Pricedetail();
-        $part = $this->createMock(Part::class);
+        $part = $this->createStub(Part::class);
         $part->method('useFloatAmount')->willReturn(false);
-        $orderdetail = $this->createMock(Orderdetail::class);
+        $orderdetail = $this->createStub(Orderdetail::class);
         $orderdetail->method('getPart')->willReturn($part);
 
-        $part2 = $this->createMock(Part::class);
+        $part2 = $this->createStub(Part::class);
         $part2->method('useFloatAmount')->willReturn(true);
-        $orderdetail2 = $this->createMock(Orderdetail::class);
+        $orderdetail2 = $this->createStub(Orderdetail::class);
         $orderdetail2->method('getPart')->willReturn($part2);
 
         //By default a price detail returns 1

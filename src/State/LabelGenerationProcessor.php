@@ -28,6 +28,7 @@ use ApiPlatform\State\ProcessorInterface;
 use App\ApiResource\LabelGenerationRequest;
 use App\Entity\Base\AbstractDBElement;
 use App\Entity\LabelSystem\LabelProfile;
+use App\Exceptions\TwigModeException;
 use App\Repository\DBElementRepository;
 use App\Repository\LabelProfileRepository;
 use App\Services\ElementTypeNameGenerator;
@@ -35,6 +36,7 @@ use App\Services\LabelSystem\LabelGenerator;
 use App\Services\Misc\RangeParser;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\SecurityBundle\Security;
+use Symfony\Component\HttpFoundation\HeaderUtils;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
@@ -116,6 +118,8 @@ readonly class LabelGenerationProcessor implements ProcessorInterface
         // Generate the PDF
         try {
             $pdfContent = $this->labelGenerator->generateLabel($options, $elements);
+        } catch (TwigModeException $e) {
+            throw new BadRequestHttpException('Failed to generate label: '.$e->getSafeMessage(), $e);
         } catch (\Exception $e) {
             throw new BadRequestHttpException('Failed to generate label: ' . $e->getMessage());
         }
@@ -130,7 +134,11 @@ readonly class LabelGenerationProcessor implements ProcessorInterface
             Response::HTTP_OK,
             [
                 'Content-Type' => 'application/pdf',
-                'Content-Disposition' => sprintf('attachment; filename="%s"', $filename),
+                'Content-Disposition' => HeaderUtils::makeDisposition(
+                    HeaderUtils::DISPOSITION_ATTACHMENT,
+                    $filename,
+                    preg_replace('/[^\x20-\x24\x26-\x7e]/', '_', $filename)
+                ),
                 'Content-Length' => (string) strlen($pdfContent),
             ]
         );
@@ -142,6 +150,7 @@ readonly class LabelGenerationProcessor implements ProcessorInterface
         $ret .= $element->getID();
         $ret .= '_' . preg_replace('/[^a-z0-9_\-]/i', '_', $profile->getName());
 
-        return $ret . '.pdf';
+        //The type label can be an user defined synonym, which can contain characters that are not allowed in filenames
+        return str_replace(['/', '\\'], '_', $ret) . '.pdf';
     }
 }

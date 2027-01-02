@@ -111,6 +111,21 @@ final class ValueCalculatorControllerTest extends WebTestCase
         self::assertResponseIsSuccessful();
     }
 
+    public function testBulkGenerateOffersCommonToleranceOfInductors(): void
+    {
+        $client = $this->loginAdmin();
+        $em = static::getContainer()->get(EntityManagerInterface::class);
+        $part = $em->find(Part::class, 1);
+        self::assertNotNull($part);
+        $part->setName('Inductor 100µH 20%');
+        $part->setMasterPictureAttachment(null);
+        $em->flush();
+
+        $crawler = $client->request('GET', '/en/tools/bulk_generate_images?ids=1');
+        self::assertResponseIsSuccessful();
+        self::assertSame('20', $crawler->filter('[data-row-tolerance] option[selected]')->attr('value'));
+    }
+
     public function testBulkGenerateOverwriteMode(): void
     {
         $client = $this->loginAdmin();
@@ -224,5 +239,18 @@ final class ValueCalculatorControllerTest extends WebTestCase
         self::assertGreaterThan(0, $row->count(), 'Expected a classified candidate row on the bulk review page.');
 
         return $row;
+    }
+
+    public function testPartNameIsEscaped(): void
+    {
+        $client = $this->loginAdmin();
+        $em = static::getContainer()->get(EntityManagerInterface::class);
+        $em->find(Part::class, 1)->setName('<b id="injected">Part</b>');
+        $em->flush();
+
+        $crawler = $client->request('GET', '/en/tools/component_image_generator?part=1');
+        self::assertResponseIsSuccessful();
+        self::assertCount(0, $crawler->filter('#injected'));
+        self::assertStringContainsString('"<b id="injected">Part</b>"', $crawler->filter('body')->text());
     }
 }

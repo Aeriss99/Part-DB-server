@@ -25,7 +25,9 @@ namespace App\Services\UserSystem;
 use App\Entity\UserSystem\User;
 use App\Services\System\TrustedUrlGenerator;
 use Doctrine\ORM\EntityManagerInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Bridge\Twig\Mime\TemplatedEmail;
+use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Symfony\Component\Mailer\MailerInterface;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\PasswordHasher\Hasher\PasswordHasherFactoryInterface;
@@ -40,7 +42,7 @@ class PasswordResetManager
     public function __construct(protected MailerInterface $mailer, protected EntityManagerInterface $em,
                                 protected TranslatorInterface $translator, protected UserPasswordHasherInterface $userPasswordEncoder,
                                 PasswordHasherFactoryInterface $encoderFactory,
-                                protected TrustedUrlGenerator $trustedUrlGenerator)
+                                protected TrustedUrlGenerator $trustedUrlGenerator, protected LoggerInterface $logger)
     {
         $this->passwordEncoder = $encoderFactory->getPasswordHasher(User::class);
     }
@@ -56,12 +58,20 @@ class PasswordResetManager
             return;
         }
 
+        //These users can not log in with a password, so a new one would be useless
+        if ($user->isSamlUser() || $user->isDisabled()) {
+            return;
+        }
+
         $unencrypted_token = md5(random_bytes(32));
         $user->setPwResetToken($this->passwordEncoder->hash($unencrypted_token));
 
         //Determine the expiration datetime of
         $expiration_date = new \DateTimeImmutable("+2 hours");
         $user->setPwResetExpires($expiration_date);
+
+        //The token must be usable, when the mail arrives
+        $this->em->flush();
 
         if ($user->getEmail() !== null && $user->getEmail() !== '') {
             $reset_url = $this->trustedUrlGenerator->generate('pw_reset_new_pw', ['user' => $user->getName(), 'token' => $unencrypted_token]);
@@ -81,11 +91,13 @@ class PasswordResetManager
             ]);
 
             //Send email
-            $this->mailer->send($mail);
+            try {
+                $this->mailer->send($mail);
+            } catch (TransportExceptionInterface $exception) {
+                //Showing an error would reveal that the user exists, as nothing is sent for unknown users
+                $this->logger->error('Could not send the password reset mail: '.$exception->getMessage(), ['exception' => $exception]);
+            }
         }
-
-        //Save changes to DB
-        $this->em->flush();
     }
 
     /**
@@ -109,6 +121,11 @@ class PasswordResetManager
             return false;
         }
 
+        //The user could be changed, after the mail was sent
+        if ($user->isSamlUser() || $user->isDisabled()) {
+            return false;
+        }
+
         //Check if token is expired yet
         if ($user->getPwResetExpires() < new \DateTimeImmutable()) {
             return false;
@@ -121,6 +138,8 @@ class PasswordResetManager
 
         //When everything was valid, apply the new password
         $user->setPassword($this->userPasswordEncoder->hashPassword($user, $new_password));
+        //The user has just chosen a new password
+        $user->setNeedPwChange(false);
 
         //Remove token
         $user->setPwResetToken(null);

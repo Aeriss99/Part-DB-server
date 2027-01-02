@@ -42,8 +42,11 @@ declare(strict_types=1);
 namespace App\Repository;
 
 use App\Doctrine\Helpers\FieldHelper;
+use App\Entity\Attachments\Attachment;
 use App\Entity\Base\AbstractDBElement;
+use App\Entity\Parameters\AbstractParameter;
 use Doctrine\DBAL\LockMode;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\Query;
 use ReflectionClass;
@@ -55,6 +58,9 @@ use ReflectionClass;
  */
 class DBElementRepository extends EntityRepository
 {
+    /** The largest value of an ID (32-bit integer) */
+    private const MAX_ID = 2_147_483_647;
+
     private array $find_elements_by_id_cache = [];
 
     /**
@@ -78,6 +84,25 @@ class DBElementRepository extends EntityRepository
         $q->execute();
 
         $this->setField($element, 'id', $new_id);
+        $this->advanceIDSequence();
+    }
+
+    /**
+     * PostgreSQL does not notice if an ID is changed, and would use the same ID again for a new element later.
+     * The sequence is never set back, as the IDs of deleted elements must not be reused (e.g. they are used in the log).
+     */
+    private function advanceIDSequence(): void
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        if (!$connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            return;
+        }
+
+        $table = $this->getClassMetadata()->getTableName();
+        $connection->executeStatement(sprintf(
+            'SELECT setval(seq.name, GREATEST(nextval(seq.name), (SELECT MAX(id) FROM %s))) FROM (SELECT pg_get_serial_sequence(:table, \'id\')::regclass AS name) seq',
+            $connection->quoteSingleIdentifier($table)
+        ), ['table' => $table]);
     }
 
     /**
@@ -88,11 +113,17 @@ class DBElementRepository extends EntityRepository
      */
     public function getElementsFromIDArray(array $ids): array
     {
+        //IDs outside the range of the database column can not exist, and PostgreSQL would throw an error for them
+        $ids = array_values(array_filter($ids, static fn (int|string $id): bool => (int) $id > 0 && (int) $id <= self::MAX_ID));
+        if ($ids === []) {
+            return [];
+        }
+
         $qb = $this->createQueryBuilder('element');
         $q = $qb->select('element')
             ->where('element.id IN (?1)')
             ->setParameter(1, $ids)
-            ->orderBy('element.id', 'ASC')
+            ->orderBy('element.id', \SortDirection::Ascending)
             ->getQuery();
 
         return $q->getResult();
@@ -126,7 +157,7 @@ class DBElementRepository extends EntityRepository
 
         $query = $this->createQueryBuilder('element')
             ->where('element.id IN (:ids)')
-            ->orderBy('element.id', 'ASC')
+            ->orderBy('element.id', \SortDirection::Ascending)
             ->setParameter('ids', array_values(array_unique($ids)))
             ->getQuery()
             ->setLockMode(LockMode::PESSIMISTIC_WRITE);
@@ -166,7 +197,8 @@ class DBElementRepository extends EntityRepository
         $cache_key = implode(',', $ids);
 
         //Check if the result is already cached
-        if (isset($this->find_elements_by_id_cache[$cache_key])) {
+        if (isset($this->find_elements_by_id_cache[$cache_key])
+            && $this->areElementsManaged($this->find_elements_by_id_cache[$cache_key])) {
             return $this->find_elements_by_id_cache[$cache_key];
         }
 
@@ -201,10 +233,55 @@ class DBElementRepository extends EntityRepository
         usort($result_array, static fn(AbstractDBElement $a, AbstractDBElement $b) => array_search($a->getID(), $ids, true) <=> array_search($b->getID(), $ids, true));
     }
 
+    /**
+     * Checks if the given (cached) elements are still known to the entity manager. This is not the case anymore, after it
+     * was cleared, which happens between two requests in worker mode, where the repositories are reused.
+     * @param  AbstractDBElement[]  $elements
+     */
+    protected function areElementsManaged(array $elements): bool
+    {
+        $em = $this->getEntityManager();
+
+        return array_all($elements, static fn (AbstractDBElement $element): bool => $em->contains($element));
+    }
+
     protected function setField(AbstractDBElement $element, string $field, int $new_value): void
     {
         $reflection = new ReflectionClass($element::class);
         $property = $reflection->getProperty($field);
         $property->setValue($element, $new_value);
+    }
+
+    /**
+     * Loads the elements of all given attachments or parameters with one query per type of element, instead
+     * of one query per element when they are accessed.
+     *
+     * @param  array<Attachment|AbstractParameter>  $entries
+     */
+    public function preloadElements(array $entries): void
+    {
+        $em = $this->getEntityManager();
+
+        $ids = [];
+        foreach ($entries as $entry) {
+            $element = $entry->getElement();
+            if ($element !== null && $em->isUninitializedObject($element)) {
+                $ids[$em->getClassMetadata($element::class)->getName()][$element->getID()] = $element->getID();
+            }
+        }
+
+        foreach ($ids as $class => $class_ids) {
+            //The number of parameters of a query is limited
+            foreach (array_chunk($class_ids, 1000) as $chunk) {
+                //The elements are already managed, so this only initializes them
+                $em->createQueryBuilder()
+                    ->select('element')
+                    ->from($class, 'element')
+                    ->where('element.id IN (:ids)')
+                    ->setParameter('ids', $chunk)
+                    ->getQuery()
+                    ->getResult();
+            }
+        }
     }
 }

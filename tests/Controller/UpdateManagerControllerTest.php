@@ -24,6 +24,7 @@ namespace App\Tests\Controller;
 
 use App\Entity\UserSystem\User;
 use App\Services\System\BackupManager;
+use App\Services\System\UpdateChecker;
 use App\Services\System\UpdateExecutor;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
@@ -32,6 +33,8 @@ use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 #[Group("DB")]
 final class UpdateManagerControllerTest extends WebTestCase
 {
+    use CsrfTokenTestTrait;
+
     private function loginAsAdmin($client): void
     {
         $entityManager = $client->getContainer()->get('doctrine')->getManager();
@@ -91,7 +94,7 @@ final class UpdateManagerControllerTest extends WebTestCase
             '_token' => 'invalid',
         ]);
 
-        $this->assertResponseRedirects('/en/system/update-manager');
+        $this->assertResponseStatusCodeSame(403);
     }
 
     public function testRefreshWithValidCsrfRedirectsToIndex(): void
@@ -119,8 +122,7 @@ final class UpdateManagerControllerTest extends WebTestCase
             '_token' => 'invalid',
         ]);
 
-        // Should redirect with error flash
-        $this->assertResponseRedirects();
+        $this->assertResponseStatusCodeSame(403);
     }
 
     public function testCreateBackupWithValidCsrf(): void
@@ -185,7 +187,7 @@ final class UpdateManagerControllerTest extends WebTestCase
             'filename' => 'test.zip',
         ]);
 
-        $this->assertResponseRedirects();
+        $this->assertResponseStatusCodeSame(403);
     }
 
     public function testDeleteBackupWithValidCsrf(): void
@@ -227,7 +229,7 @@ final class UpdateManagerControllerTest extends WebTestCase
             'filename' => 'test.log',
         ]);
 
-        $this->assertResponseRedirects();
+        $this->assertResponseStatusCodeSame(403);
     }
 
     public function testDeleteLogWithValidCsrf(): void
@@ -266,9 +268,8 @@ final class UpdateManagerControllerTest extends WebTestCase
 
         // DISABLE_BACKUP_DOWNLOAD=1 is the default in .env, so this should return 403
         $client->request('POST', '/en/system/update-manager/backup/download', [
-            '_token' => 'any',
+            '_token' => $this->createCsrfToken($client, 'update_manager_download'),
             'filename' => 'test.zip',
-            'password' => 'test',
         ]);
 
         $this->assertResponseStatusCodeSame(403);
@@ -290,9 +291,8 @@ final class UpdateManagerControllerTest extends WebTestCase
         $client = static::createClient();
 
         $client->request('POST', '/en/system/update-manager/backup/download', [
-            '_token' => 'any',
+            '_token' => $this->createCsrfToken($client, 'update_manager_download'),
             'filename' => 'test.zip',
-            'password' => 'test',
         ]);
 
         // Should deny access (401 with HTTP Basic auth in test env)
@@ -320,7 +320,7 @@ final class UpdateManagerControllerTest extends WebTestCase
 
         // DISABLE_BACKUP_RESTORE=1 is the default in .env, so this should return 403
         $client->request('POST', '/en/system/update-manager/restore', [
-            '_token' => 'invalid',
+            '_token' => $this->createCsrfToken($client, 'update_manager_restore'),
             'filename' => 'test.zip',
         ]);
 
@@ -332,7 +332,7 @@ final class UpdateManagerControllerTest extends WebTestCase
         $client = static::createClient();
 
         $client->request('POST', '/en/system/update-manager/restore', [
-            '_token' => 'invalid',
+            '_token' => $this->createCsrfToken($client, 'update_manager_restore'),
             'filename' => 'test.zip',
         ]);
 
@@ -346,7 +346,7 @@ final class UpdateManagerControllerTest extends WebTestCase
         $client = static::createClient();
 
         $client->request('POST', '/en/system/update-manager/start', [
-            '_token' => 'invalid',
+            '_token' => $this->createCsrfToken($client, 'update_manager_start'),
             'version' => 'v1.0.0',
         ]);
 
@@ -360,7 +360,7 @@ final class UpdateManagerControllerTest extends WebTestCase
 
         // DISABLE_WEB_UPDATES=1 is the default in .env
         $client->request('POST', '/en/system/update-manager/start', [
-            '_token' => 'invalid',
+            '_token' => $this->createCsrfToken($client, 'update_manager_start'),
             'version' => 'v1.0.0',
         ]);
 
@@ -405,5 +405,108 @@ final class UpdateManagerControllerTest extends WebTestCase
         $client->request('GET', '/en/system/update-manager/progress/status');
 
         $this->assertResponseIsSuccessful();
+    }
+
+    // ---- Tests with the features enabled, which are disabled by default ----
+
+    public function testOnlyKnownReleasesCanBeInstalled(): void
+    {
+        $checker = $this->createStub(UpdateChecker::class);
+        $checker->method('getAvailableReleases')->willReturn([
+            ['tag' => 'v99.0.0', 'draft' => false],
+            ['tag' => 'v99.1.0', 'draft' => true],
+        ]);
+        $executor = $this->createMock(UpdateExecutor::class);
+        $executor->method('validateUpdatePreconditions')->willReturn(['valid' => true, 'errors' => []]);
+        $executor->expects(self::once())->method('startBackgroundUpdate')->with('v99.0.0')->willReturn(123);
+
+        $this->withEnabledFeature('DISABLE_WEB_UPDATES', function () use ($checker, $executor): void {
+            $client = static::createClient();
+            $client->disableReboot();
+            self::getContainer()->set(UpdateChecker::class, $checker);
+            self::getContainer()->set(UpdateExecutor::class, $executor);
+            $this->loginAsAdmin($client);
+            $token = $this->createCsrfToken($client, 'update_manager_start');
+
+            foreach (['dev_v3', '--check', 'v99.1.0', 'v99.0.0'] as $version) {
+                $client->request('POST', '/en/system/update-manager/start', ['_token' => $token, 'version' => $version]);
+                self::assertResponseRedirects('/en/system/update-manager'.($version === 'v99.0.0' ? '/progress' : ''));
+            }
+        });
+    }
+
+    public function testDownloadingAndRestoringBackupsRequiresVeryRecentLogin(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'partdb_backup');
+        $backupManager = $this->createStub(BackupManager::class);
+        $backupManager->method('getBackupDetails')->willReturn(['path' => $file, 'file' => 'backup.zip']);
+        $backupManager->method('getBackups')->willReturn([['path' => $file, 'file' => 'backup.zip', 'date' => time(), 'size' => 100]]);
+
+        try {
+            $this->withEnabledFeature('DISABLE_BACKUP_DOWNLOAD', function () use ($backupManager): void {
+                $client = static::createClient();
+                $client->disableReboot();
+                self::getContainer()->set(BackupManager::class, $backupManager);
+                $admin = self::getContainer()->get('doctrine')->getRepository(User::class)->findOneBy(['name' => 'admin']);
+
+                //This is recent, but not very recent
+                $client->loginUser($admin, 'main', ['auth_proofs' => ['pwd' => time() - 1800]]);
+                $crawler = $client->request('GET', '/en/system/update-manager');
+                self::assertResponseIsSuccessful();
+                $client->submit($crawler->filter('form[action$="/backup/download"]')->form());
+                self::assertResponseRedirects('/en/login');
+                $client->request('POST', '/en/system/update-manager/restore', [
+                    '_token' => $this->createCsrfToken($client, 'update_manager_restore'),
+                    'filename' => 'backup.zip',
+                ], server: ['HTTP_REFERER' => 'http://localhost/en/system/update-manager']);
+                self::assertResponseRedirects('/en/login');
+
+                //The user returns to the update manager after the confirmation
+                $crawler = $client->followRedirect();
+                $client->submit($crawler->filter('form:has(input[name="_password"])')->form(['_password' => 'test']));
+                self::assertResponseRedirects('http://localhost/en/system/update-manager');
+
+                $client->loginUser($admin, 'main', ['auth_proofs' => ['pwd' => time() - 600]]);
+                $crawler = $client->request('GET', '/en/system/update-manager');
+                $client->submit($crawler->filter('form[action$="/backup/download"]')->form());
+                self::assertResponseIsSuccessful();
+                self::assertStringContainsString('backup.zip', (string) $client->getResponse()->headers->get('Content-Disposition'));
+            });
+        } finally {
+            unlink($file);
+        }
+    }
+
+    private function withEnabledFeature(string $disableEnv, callable $test): void
+    {
+        $old = [$_ENV[$disableEnv] ?? null, $_SERVER[$disableEnv] ?? null];
+        $_ENV[$disableEnv] = $_SERVER[$disableEnv] = '0';
+        try {
+            $test();
+        } finally {
+            [$_ENV[$disableEnv], $_SERVER[$disableEnv]] = $old;
+        }
+    }
+
+    public function testLogViewerShowsSizeInBytes(): void
+    {
+        $client = static::createClient();
+        $this->loginAsAdmin($client);
+
+        $dir = static::getContainer()->getParameter('kernel.project_dir').'/var/log/updates';
+        $created = !is_dir($dir) && mkdir($dir, 0777, true);
+        $file = 'update-test-'.bin2hex(random_bytes(4)).'.log';
+        file_put_contents($dir.'/'.$file, 'äöü €');
+
+        try {
+            $crawler = $client->request('GET', '/en/system/update-manager/log/'.$file);
+            self::assertResponseIsSuccessful();
+            self::assertSame('10 bytes', $crawler->filter('.card-header .badge')->text());
+        } finally {
+            unlink($dir.'/'.$file);
+            if ($created) {
+                rmdir($dir);
+            }
+        }
     }
 }

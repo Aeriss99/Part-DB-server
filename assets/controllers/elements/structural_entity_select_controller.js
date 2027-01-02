@@ -72,21 +72,10 @@ export default class extends Controller {
                 item: this.renderItem.bind(this),
                 option: this.renderOption.bind(this),
                 option_create: (data, escape)  => {
-                    //If the input starts with "->", we prepend the current selected value, for easier extension of existing values
                     //This here handles the display part, while the createItem function handles the actual creation
-                    if (data.input.startsWith("->")) {
-                        //Get current selected value
-                        const current = this._tomSelect.getItem(this._tomSelect.getValue()).textContent.replaceAll("→", "->").trim();
-                        //Prepend it to the input
-                        if (current) {
-                            data.input = current + " " + data.input;
-                        } else {
-                            //If there is no current value, we remove the "->"
-                            data.input = data.input.substring(2);
-                        }
-                    }
+                    const input = this._prependCurrentPath(data.input);
 
-                    return '<div class="create"><i class="fa-solid fa-plus fa-fw"></i>&nbsp;<strong>' + escape(data.input) + '</strong>&hellip;&nbsp;' +
+                    return '<div class="create"><i class="fa-solid fa-plus fa-fw"></i>&nbsp;<strong>' + escape(input) + '</strong>&hellip;&nbsp;' +
                         '<small class="text-muted float-end">(' + addHint +')</small>' +
                         '</div>';
                 },
@@ -97,7 +86,7 @@ export default class extends Controller {
             onChange: this.updateValidity.bind(this),
 
             plugins: {
-                "autoselect_typed": {},
+                "autoselect_typed": {find_option: this.findOption.bind(this)},
                 "form_reset_handler": {},
             }
         };
@@ -113,22 +102,27 @@ export default class extends Controller {
         //this._tomSelect.sync();
     }
 
-    createItem(input, callback) {
-
-        //If the input starts with "->", we prepend the current selected value, for easier extension of existing values
-        if (input.startsWith("->")) {
-            //Get current selected value
-            let current = this._tomSelect.getItem(this._tomSelect.getValue()).textContent.replaceAll("→", "->").trim();
-            //Replace no break spaces with normal spaces
-            current = current.replaceAll("\u00A0", " ");
-            //Prepend it to the input
-            if (current) {
-                input = current + " " + input;
-            } else {
-                //If there is no current value, we remove the "->"
-                input = input.substring(2);
-            }
+    /**
+     * If the input starts with "->", we prepend the path of the currently selected element, for easier extension of existing values
+     * @param {string} input
+     * @returns {string}
+     */
+    _prependCurrentPath(input) {
+        if (!input.startsWith("->")) {
+            return input;
         }
+
+        const value = this._tomSelect.getValue();
+        const current = value ? this._tomSelect.options[value] : null;
+        //Elements which were just created have no path, but their text contains it
+        const path = (current?.path ?? current?.text ?? "").trim();
+
+        //If there is no current value, we remove the "->"
+        return path ? path.split("->").map((name) => name.trim()).join(" -> ") + " " + input : input.substring(2).trim();
+    }
+
+    createItem(input, callback) {
+        input = this._prependCurrentPath(input);
 
         callback({
             //$%$ is a special value prefix, that is used to identify items, that are not yet in the DB
@@ -136,6 +130,25 @@ export default class extends Controller {
             text: input,
             not_in_db_yet: true,
         });
+    }
+
+    /**
+     * Returns the value of the option the user has typed the name (or the full path) of. The values are database IDs, so
+     * they must not be compared with the input: The user can not see them and names can be numbers too.
+     * @param {string} input
+     * @returns {string|null} Null if there is no such option, or if the name is ambiguous
+     */
+    findOption(input) {
+        const normalize = (text) => (text ?? "").split("->").map((name) => name.trim()).join("->");
+        const wanted = normalize(input);
+
+        const options = Object.values(this._tomSelect.options).filter((option) => option.value !== "" && !option.disabled);
+        const matches = options.filter((option) => normalize(option.path) === wanted);
+        if (matches.length === 0) {
+            matches.push(...options.filter((option) => normalize(option.text) === wanted));
+        }
+
+        return matches.length === 1 ? matches[0].value : null;
     }
 
     createFilter(input) {
@@ -171,7 +184,7 @@ export default class extends Controller {
         const selectedOption = input.options[input.selectedIndex];
 
         if (selectedOption && selectedOption.disabled) {
-            input.setCustomValidity("This option was disabled. Please select another option.");
+            input.setCustomValidity(trans("entity.select.option_disabled"));
         } else {
             input.setCustomValidity("");
         }

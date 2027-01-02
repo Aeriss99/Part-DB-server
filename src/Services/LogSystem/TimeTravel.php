@@ -26,7 +26,6 @@ use App\Entity\Attachments\AttachmentType;
 use App\Entity\Base\AbstractDBElement;
 use App\Entity\Base\AbstractStructuralDBElement;
 use App\Entity\Contracts\TimeStampableInterface;
-use App\Entity\Contracts\TimeTravelInterface;
 use App\Entity\LogSystem\AbstractLogEntry;
 use App\Entity\LogSystem\CollectionElementDeleted;
 use App\Entity\LogSystem\ElementEditedLogEntry;
@@ -35,72 +34,111 @@ use App\Entity\Parts\Part;
 use App\Entity\Parts\Tag;
 use App\Entity\UserSystem\Group;
 use App\Entity\UserSystem\User;
+use App\EntityListeners\HistoryViewFlushGuard;
 use App\Repository\LogEntryRepository;
 use App\Repository\Parts\TagRepository;
 use App\Services\EntitySystem\EntityConfigRegistry;
-use Brick\Math\BigDecimal;
 use DateTime;
 use Doctrine\Common\Collections\Collection;
-use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\AssociationMapping;
 use Doctrine\ORM\Mapping\ClassMetadata;
-use Doctrine\ORM\Mapping\MappingException;
-use Doctrine\ORM\Mapping\ToOneOwningSideMapping;
+use Doctrine\ORM\Mapping\OneToManyAssociationMapping;
 use Exception;
 use InvalidArgumentException;
-use ReflectionClass;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 
+/**
+ * Reverts elements (and the ones associated with them) to the state they had at a given time.
+ */
 class TimeTravel
 {
-    protected LogEntryRepository $repo;
+    /**
+     * Collections with elements that do not belong to the reverted element are only reverted up to this size.
+     */
+    private const MAX_FOREIGN_COLLECTION_SIZE = 10;
+
+    private readonly LogEntryRepository $repo;
 
     public function __construct(
-        protected EntityManagerInterface $em,
+        private readonly EntityManagerInterface $em,
         private readonly EntityConfigRegistry $entityConfigRegistry,
+        private readonly HistoryViewFlushGuard $flushGuard,
+        private readonly LogDataApplier $dataApplier,
+        private readonly ElementUndeleter $undeleter,
     ) {
         $this->repo = $em->getRepository(AbstractLogEntry::class);
     }
 
-
     /**
-     * Undeletes the element with the given ID.
+     * Parses the timestamp given in the URL of a history view, which is either a unix timestamp or a date string.
      *
-     * @template T of AbstractDBElement
-     * @param string $class The class name of the element that should be undeleted
-     * @phpstan-param class-string<T> $class
-     * @param int    $id    the ID of the element that should be undeleted
-     * @phpstan-return T
+     * @throws BadRequestHttpException If the timestamp is invalid or in the future
      */
-    public function undeleteEntity(string $class, int $id): AbstractDBElement
+    public static function parseTimestamp(string $timestamp): DateTime
     {
-        $log = $this->repo->getUndeleteDataForElement($class, $id);
-        $element = new $class();
-        $this->applyEntry($element, $log);
+        try {
+            $result = ctype_digit($timestamp) ? (new DateTime())->setTimestamp((int) $timestamp) : new DateTime($timestamp);
+        } catch (Exception $e) {
+            throw new BadRequestHttpException('The given timestamp is invalid!', $e);
+        }
 
-        //Set internal ID so the element can be reverted
-        $this->setField($element, 'id', $id);
+        if ($result > new DateTime('now')) {
+            throw new BadRequestHttpException('You can not travel to the future (yet)...');
+        }
 
-        //Let database determine when it will be created
-        $this->setField($element, 'addedDate', null);
-
-        return $element;
+        return $result;
     }
 
     /**
      * Revert the given element to the state it has on the given timestamp.
      *
-     * Associated elements are reverted too, except for users and groups: They are only reverted, if they are passed as
-     * $element directly, as the caller only checks the permissions for that element.
+     * If the changes are only displayed, nothing can be saved anymore until the entity manager is cleared. Associated
+     * elements are reverted too, except for users and groups: They are only reverted, if they are passed as $element
+     * directly, as the caller only checks the permissions for that element.
+     * If the changes should be saved ($may_revert is given), only elements that belong to the given element (e.g. the lots
+     * of a part) are reverted with it, but never independent elements used by others too (e.g. its category).
      *
-     * @param AbstractDBElement[] $reverted_elements The elements which were already reverted
      * @param (\Closure(AbstractDBElement): bool)|null $may_revert Decides whether an associated element may be reverted
      * (or removed) too. This does not apply to $element itself, which the caller has to check. If null, all associated
      * elements are reverted, which is only safe if the changes are not written to the database.
      *
+     * @return RevertContext Must be passed to ElementUndeleter::flush(), if the changes should be written to the database
      * @throws Exception
      */
-    public function revertEntityToTimestamp(AbstractDBElement $element, \DateTimeInterface $timestamp, array $reverted_elements = [], ?\Closure $may_revert = null): void
+    public function revertEntityToTimestamp(AbstractDBElement $element, \DateTimeInterface $timestamp, ?\Closure $may_revert = null): RevertContext
+    {
+        $context = new RevertContext($may_revert !== null, $may_revert);
+        if (!$context->forSaving) {
+            $this->flushGuard->activate();
+        }
+        $this->doRevert($element, $timestamp, $context);
+
+        return $context;
+    }
+
+    /**
+     * Undeletes the element with the given ID, and reverts it to the state it had on the given timestamp.
+     * Call ElementUndeleter::flush() with the returned context to save the changes. See revertEntityToTimestamp() for
+     * the parameters.
+     *
+     * @param class-string<AbstractDBElement> $class
+     * @param (\Closure(AbstractDBElement): bool) $may_revert
+     */
+    public function undeleteAndRevertToTimestamp(string $class, int $id, \DateTimeInterface $timestamp, \Closure $may_revert): RevertContext
+    {
+        $context = new RevertContext(true, $may_revert);
+        $element = $this->undeleter->createUndeleted($class, $id, $this->repo->getUndeleteDataForElement($class, $id), $context);
+        $context->addUndeleted($element);
+        $this->doRevert($element, $timestamp, $context);
+
+        return $context;
+    }
+
+    /**
+     * @throws Exception
+     */
+    private function doRevert(AbstractDBElement $element, \DateTimeInterface $timestamp, RevertContext $context): void
     {
         if (!$element instanceof TimeStampableInterface) {
             throw new InvalidArgumentException('$element must have a Timestamp!');
@@ -110,44 +148,26 @@ class TimeTravel
             throw new InvalidArgumentException('You can not travel to the future (yet)...');
         }
 
-        //Skip this process if already were reverted...
-        if (in_array($element, $reverted_elements, true)) {
+        //An element can be reached via multiple associations, but must only be reverted once
+        if (!$context->markReverted($element)) {
             return;
         }
-        $reverted_elements[] = $element;
 
         $history = $this->repo->getTimetravelDataForElement($element, $timestamp);
 
-        /*
-        if (!$this->repo->getElementExistedAtTimestamp($element, $timestamp)) {
-            $element = null;
-            return;
-        }*/
-
         foreach ($history as $logEntry) {
             if ($logEntry instanceof ElementEditedLogEntry) {
-                $this->applyEntry($element, $logEntry);
+                $this->dataApplier->apply($element, $logEntry, $context);
             }
             if ($logEntry instanceof CollectionElementDeleted) {
-                //Undelete element and add it to collection again
-                $undeleted = $this->undeleteEntity(
-                    $logEntry->getDeletedElementClass($this->entityConfigRegistry),
-                    $logEntry->getDeletedElementID()
-                );
-                if ($this->repo->getElementExistedAtTimestamp($undeleted, $timestamp)) {
-                    $this->revertEntityToTimestamp($undeleted, $timestamp, $reverted_elements, $may_revert);
-                    $collection = $this->getField($element, $logEntry->getCollectionName());
-                    if ($collection instanceof Collection) {
-                        $collection->add($undeleted);
-                    }
-                }
+                $this->revertCollectionDeletion($element, $logEntry, $timestamp, $context);
             }
         }
 
         //The tags are the owning side of their association, so they are not reverted below. As renaming a tag does not
         //change the parts, their history does not contain the old names, which are taken from the tags' history instead
-        if ($element instanceof Part) {
-            $this->revertTagsToTimestamp($element, $timestamp, $reverted_elements, $may_revert);
+        if ($element instanceof Part && !$context->forSaving) {
+            $this->revertTagsToTimestamp($element, $timestamp, $context);
         }
 
         // Revert any of the associated elements
@@ -174,35 +194,121 @@ class TimeTravel
                 ClassMetadata::MANY_TO_ONE === $mapping['type']
                 || ClassMetadata::ONE_TO_ONE === $mapping['type']
             ) {
-                $target_element = $this->getField($element, $field);
-                if (null !== $target_element && $element->getLastModified() > $timestamp
-                    && ($may_revert === null || $may_revert($target_element))) {
-                    $this->revertEntityToTimestamp($target_element, $timestamp, $reverted_elements, $may_revert);
+                $target_element = EntityFieldAccessor::get($element, $field);
+                if (null !== $target_element && !$context->forSaving && $element->getLastModified() > $timestamp) {
+                    $this->doRevert($target_element, $timestamp, $context);
                 }
             } elseif ( //Revert *_TO_MANY associations (collection properties)
                 (ClassMetadata::MANY_TO_MANY === $mapping['type']
                     || ClassMetadata::ONE_TO_MANY === $mapping['type'])
                 && !$mapping['isOwningSide']
             ) {
-                $target_elements = $this->getField($element, $field);
-                if (null === $target_elements || (is_countable($target_elements) ? count($target_elements) : 0) > 10) {
-                    continue;
-                }
-                foreach ($target_elements as $target_element) {
-                    if (null !== $target_element && $element->getLastModified() >= $timestamp
-                        && ($may_revert === null || $may_revert($target_element))) {
-                        //Remove the element from collection, if it did not exist at $timestamp
-                        if (!$this->repo->getElementExistedAtTimestamp(
-                                $target_element,
-                                $timestamp
-                            ) && $target_elements instanceof Collection) {
-                            $target_elements->removeElement($target_element);
-                        }
-                        $this->revertEntityToTimestamp($target_element, $timestamp, $reverted_elements, $may_revert);
-                    }
+                //Changes of elements that do not belong to this one (e.g. the BOM entries using a part) do not modify it
+                if ($element->getLastModified() >= $timestamp || (!$context->forSaving && !$this->isOwnedCollection($mapping))) {
+                    $this->revertCollection($element, $mapping, $timestamp, $context);
                 }
             }
         }
+    }
+
+    /**
+     * Undeletes an element that was removed from a collection of the given element after the given timestamp.
+     */
+    private function revertCollectionDeletion(AbstractDBElement $element, CollectionElementDeleted $logEntry, \DateTimeInterface $timestamp, RevertContext $context): void
+    {
+        $collection_name = $logEntry->getCollectionName();
+        //Elements that do not belong to the element (e.g. the BOM entries using a part) are only restored for display
+        if (!$this->isOwnedCollection($this->em->getClassMetadata($element::class)->getAssociationMapping($collection_name))
+            && ($context->forSaving || count(EntityFieldAccessor::get($element, $collection_name)) > self::MAX_FOREIGN_COLLECTION_SIZE)) {
+            return;
+        }
+
+        $class = $logEntry->getDeletedElementClass($this->entityConfigRegistry);
+        $id = $logEntry->getDeletedElementID();
+
+        //The element could have been deleted multiple times, or was already undeleted by a user
+        if ($context->getUndeleted($class, $id) !== null || $this->em->find($class, $id) !== null) {
+            return;
+        }
+
+        $log = $this->repo->getUndeleteDataForElement($class, $id);
+        if ($this->undeleter->isRequiredElementMissing($class, $log, $context)) {
+            $context->markElementsSkipped();
+            return;
+        }
+
+        $undeleted = $this->undeleter->createUndeleted($class, $id, $log, $context);
+        if (!$this->repo->getElementExistedAtTimestamp($undeleted, $timestamp)) {
+            return;
+        }
+
+        $context->addUndeleted($undeleted);
+        $this->undeleter->addToCollection($element, $collection_name, $undeleted);
+        $this->doRevert($undeleted, $timestamp, $context);
+    }
+
+    /**
+     * Reverts all elements in the given collection of the element, and removes the ones, which did not exist at the
+     * timestamp.
+     */
+    private function revertCollection(AbstractDBElement $element, AssociationMapping $mapping, \DateTimeInterface $timestamp, RevertContext $context): void
+    {
+        $collection = EntityFieldAccessor::get($element, $mapping->fieldName);
+        if (!is_countable($collection) || !is_iterable($collection)) {
+            return;
+        }
+
+        //Elements that belong to the element (e.g. the lots of a part) are always reverted. Others (e.g. the BOM entries
+        //using a part) are only reverted for display, and only if there are few of them
+        $owned = $this->isOwnedCollection($mapping);
+        if (!$owned && $context->forSaving) {
+            return;
+        }
+        if (!$owned && count($collection) > self::MAX_FOREIGN_COLLECTION_SIZE) {
+            $context->markCollectionKept($element, $mapping->fieldName);
+            //Show either the old or the current state, but not a mixture of them
+            foreach ($context->getAllUndeleted() as $undeleted) {
+                if ($collection instanceof Collection) {
+                    $collection->removeElement($undeleted);
+                }
+            }
+            return;
+        }
+
+        $elements = $collection instanceof Collection ? $collection->toArray() : [...$collection];
+        $ids = array_values(array_filter(array_map(static fn(AbstractDBElement $e): ?int => $e->getID(), $elements),
+            static fn(?int $id): bool => $id !== null));
+        $changed = array_flip($this->repo->getIDsChangedSince(LogTargetType::fromElementClass($mapping->targetEntity), $ids, $timestamp));
+
+        foreach ($elements as $target_element) {
+            //Skip unchanged elements, to not query the history of each element of a large collection. Changes of nested
+            //elements (e.g. the prices of an orderdetail) are only visible in the last modification date
+            if (!isset($changed[$target_element->getID()]) && $target_element instanceof TimeStampableInterface
+                && $target_element->getLastModified() !== null && $target_element->getLastModified() < $timestamp) {
+                continue;
+            }
+
+            if (!$context->mayRevert($target_element)) {
+                continue;
+            }
+
+            //Remove the element from collection, if it did not exist at $timestamp
+            if ($collection instanceof Collection && !$this->repo->getElementExistedAtTimestamp($target_element, $timestamp)) {
+                $collection->removeElement($target_element);
+                $context->addRemoved($target_element);
+                continue;
+            }
+
+            $this->doRevert($target_element, $timestamp, $context);
+        }
+    }
+
+    /**
+     * Checks if the elements of the collection belong to the element with the collection, and can not exist without it.
+     */
+    private function isOwnedCollection(AssociationMapping $mapping): bool
+    {
+        return $mapping instanceof OneToManyAssociationMapping && $mapping->orphanRemoval;
     }
 
     /**
@@ -227,14 +333,12 @@ class TimeTravel
     /**
      * Reverts the names (and the other properties) of the tags of the given part to the given timestamp.
      *
-     * The tags restored from the part's history by their names (see applyEntry()) are new objects, if the part does not
+     * The tags restored from the part's history by their names (see LogDataApplier::apply()) are new objects, if the part does not
      * have them anymore. They are replaced with the existing tag of that name, so that its history is applied, too.
      *
-     * @param AbstractDBElement[] $reverted_elements
-     * @param (\Closure(AbstractDBElement): bool)|null $may_revert
      * @throws Exception
      */
-    private function revertTagsToTimestamp(Part $part, \DateTimeInterface $timestamp, array $reverted_elements, ?\Closure $may_revert): void
+    private function revertTagsToTimestamp(Part $part, \DateTimeInterface $timestamp, RevertContext $context): void
     {
         /** @var TagRepository $tagRepo */
         $tagRepo = $this->em->getRepository(Tag::class);
@@ -253,172 +357,7 @@ class TimeTravel
                 $tag = $existing;
             }
 
-            if ($may_revert === null || $may_revert($tag)) {
-                $this->revertEntityToTimestamp($tag, $timestamp, $reverted_elements, $may_revert);
-            }
+            $this->doRevert($tag, $timestamp, $context);
         }
-    }
-
-    /**
-     * This function decodes the array which is created during the json_encode of a datetime object and returns a DateTime object.
-     * @param  array  $input
-     * @return \DateTimeInterface
-     * @throws Exception
-     */
-    private function dateTimeDecode(?array $input, string $doctrineType): ?\DateTimeInterface
-    {
-        //Allow null values
-        if ($input === null) {
-            return null;
-        }
-
-        //Mutable types
-        if (in_array($doctrineType, [Types::DATETIME_MUTABLE, Types::DATE_MUTABLE], true)) {
-            return new \DateTime($input['date'], new \DateTimeZone($input['timezone']));
-        }
-        //Immutable types
-        if (in_array($doctrineType, [Types::DATETIME_IMMUTABLE, Types::DATE_IMMUTABLE], true)) {
-            return new \DateTimeImmutable($input['date'], new \DateTimeZone($input['timezone']));
-        }
-
-        throw new InvalidArgumentException('The given doctrine type is not a datetime type!');
-    }
-
-    /**
-     * Apply the changeset in the given LogEntry to the element.
-     *
-     * @throws MappingException
-     */
-    public function applyEntry(AbstractDBElement $element, TimeTravelInterface $logEntry): void
-    {
-        //Skip if this does not provide any info...
-        if (!$logEntry->hasOldDataInformation()) {
-            return;
-        }
-        if (!$element instanceof TimeStampableInterface) {
-            return;
-        }
-        $metadata = $this->em->getClassMetadata($element::class);
-        $old_data = $logEntry->getOldData();
-
-        foreach ($old_data as $field => $data) {
-
-            // Restore alternative names: new format is an array of name strings; old format was a CSV string
-            if ($field === 'alternative_names' && $element instanceof AbstractStructuralDBElement) {
-                if (is_array($data)) {
-                    $element->setAlternativeNames($data);
-                } elseif (is_string($data)) {
-                    $names = array_values(array_filter(array_map('trim', explode(',', $data)), static fn(string $n): bool => $n !== ''));
-                    $element->setAlternativeNames($names);
-                }
-                continue;
-            }
-
-            // Restore tags: they are logged as a comma separated list of their names, as they were a field of the part
-            if ($field === 'tags' && $element instanceof Part && is_string($data)) {
-                $element->setTags($data);
-                continue;
-            }
-
-            //We use the fieldMappings property directly instead of the hasField method, as we do not want to match the embedded field itself
-            //The sub fields are handled in the setField method
-            if (isset($metadata->fieldMappings[$field])) {
-                //We need to convert the string to a BigDecimal first
-                if ($data !== null && !$data instanceof BigDecimal && ('big_decimal' === $metadata->getFieldMapping($field)->type)) {
-                    $data = is_float($data) ? BigDecimal::fromFloatShortest($data) : BigDecimal::of($data);
-                }
-
-                if (!$data instanceof \DateTimeInterface
-                    && (in_array($metadata->getFieldMapping($field)->type,
-                        [
-                            Types::DATETIME_IMMUTABLE,
-                            Types::DATETIME_IMMUTABLE,
-                            Types::DATE_MUTABLE,
-                            Types::DATETIME_IMMUTABLE
-                        ], true))) {
-                    $data = $this->dateTimeDecode($data, $metadata->getFieldMapping($field)->type);
-                }
-
-                $this->setField($element, $field, $data);
-            }
-            if ($metadata->hasAssociation($field)) {
-                $mapping = $metadata->getAssociationMapping($field);
-                $target_class = $mapping['targetEntity'];
-                //Try to extract the old ID:
-                if (is_array($data) && isset($data['@id'])) {
-                    $entity = $this->em->find($target_class, $data['@id']);
-                    //If the old element does not exist anymore, the association is cleared. If this is not possible, use a
-                    //reference, as the element could be restored later
-                    if ($entity === null && !$this->isNullableAssociation($element, $mapping)) {
-                        $entity = $this->em->getReference($target_class, $data['@id']);
-                    }
-                    $this->setField($element, $field, $entity);
-                } elseif ($data === null && $this->isNullableAssociation($element, $mapping)) {
-                    $this->setField($element, $field, null);
-                }
-            }
-        }
-
-        $this->setField($element, 'lastModified', $logEntry->getTimestamp());
-    }
-
-    /**
-     * Checks if the given association is stored in the given element, and can be empty.
-     */
-    private function isNullableAssociation(AbstractDBElement $element, AssociationMapping $mapping): bool
-    {
-        if (!$mapping instanceof ToOneOwningSideMapping) {
-            return false;
-        }
-
-        foreach ($mapping->joinColumns as $joinColumn) {
-            if ($joinColumn->nullable === false) {
-                return false;
-            }
-        }
-
-        return (new ReflectionClass($element::class))->getProperty($mapping->fieldName)->getType()?->allowsNull() ?? true;
-    }
-
-    protected function getField(AbstractDBElement $element, string $field): mixed
-    {
-        $reflection = new ReflectionClass($element::class);
-        $property = $reflection->getProperty($field);
-
-        return $property->getValue($element);
-    }
-
-    /**
-     * @param int|null|object $new_value
-     */
-    protected function setField(AbstractDBElement $element, string $field, mixed $new_value): void
-    {
-        //If the field name contains a dot, it is a embeddedable object and we need to split the field name
-        if (str_contains($field, '.')) {
-            [$embedded, $embedded_field] = explode('.', $field);
-
-            $elementClass = new ReflectionClass($element::class);
-            $property = $elementClass->getProperty($embedded);
-            $embeddedClass = $property->getValue($element);
-
-            $embeddedReflection = new ReflectionClass($embeddedClass::class);
-            $property = $embeddedReflection->getProperty($embedded_field);
-            $target_element = $embeddedClass;
-        } else {
-            $reflection = new ReflectionClass($element::class);
-            $property = $reflection->getProperty($field);
-            $target_element = $element;
-        }
-
-        //Check if the property is an BackedEnum, then convert the int or float value to an enum instance
-        if ((is_string($new_value) || is_int($new_value))
-            && $property->getType() instanceof \ReflectionNamedType
-            && is_a($property->getType()->getName(), \BackedEnum::class, true)) {
-            /** @phpstan-var class-string<\BackedEnum> $enum_class */
-            $enum_class = $property->getType()->getName();
-            $new_value = $enum_class::from($new_value);
-        }
-
-        $property->setValue($target_element, $new_value);
     }
 }

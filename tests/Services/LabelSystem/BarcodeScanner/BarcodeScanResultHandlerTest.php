@@ -41,10 +41,17 @@ declare(strict_types=1);
 
 namespace App\Tests\Services\LabelSystem\BarcodeScanner;
 
+use App\Entity\Parts\Manufacturer;
+use App\Services\LabelSystem\BarcodeScanner\TMEBarcodeScanResult;
+use App\Entity\PriceInformations\Orderdetail;
+use App\Entity\Parts\Supplier;
+use App\Entity\Parts\Category;
 use App\Entity\Parts\Part;
 use App\Entity\Parts\PartLot;
 use App\Entity\Parts\StorageLocation;
 use App\Services\LabelSystem\BarcodeScanner\BarcodeScanResultHandler;
+use App\Services\LabelSystem\BarcodeScanner\GTINBarcodeScanResult;
+use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use App\Entity\LabelSystem\LabelSupportedElement;
@@ -177,5 +184,104 @@ final class BarcodeScanResultHandlerTest extends KernelTestCase
 
         $this->assertSame('lcsc', $infos['providerKey']);
         $this->assertSame('C138033', $infos['providerId']);
+    }
+
+    #[Group('DB')]
+    public function testResolveGTINInEquivalentForms(): void
+    {
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $part = $em->find(Part::class, 1);
+        $part->setGtin('123456789012');
+        $em->flush();
+
+        foreach (['123456789012', '0123456789012', '00123456789012'] as $gtin) {
+            $this->assertSame($part, $this->service->resolveEntity(new GTINBarcodeScanResult($gtin)));
+        }
+        $this->assertNull($this->service->resolveEntity(new GTINBarcodeScanResult('4006381333900')));
+
+        //An exact match has precedence over an equivalent form
+        $exact = $em->find(Part::class, 2);
+        $exact->setGtin('0123456789012');
+        $em->flush();
+        $this->assertSame($exact, $this->service->resolveEntity(new GTINBarcodeScanResult('0123456789012')));
+        $this->assertSame($part, $this->service->resolveEntity(new GTINBarcodeScanResult('123456789012')));
+    }
+
+    public function testFirstPartIsUsedIfMultipleMatch(): void
+    {
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $category = $em->getRepository(Category::class)->findOneBy([]);
+        $supplier = $em->getRepository(Supplier::class)->findOneBy([]);
+        foreach (['Duplicate 1', 'Duplicate 2'] as $name) {
+            $part = new Part();
+            $part->setName($name);
+            $part->setCategory($category);
+            $part->setManufacturerProductNumber('DUPLICATE-MPN');
+            $orderdetail = new Orderdetail();
+            $orderdetail->setSupplier($supplier);
+            $orderdetail->setSupplierpartnr('C99887766');
+            $part->addOrderdetail($orderdetail);
+            $em->persist($part);
+            //Ensure the order of the IDs
+            $em->flush();
+        }
+
+        $vendor = new EIGP114BarcodeScanResult(['1P' => 'duplicate-mpn']);
+        $this->assertSame('Duplicate 1', $this->service->resolvePart($vendor)?->getName());
+        $lcsc = new LCSCBarcodeScanResult(['pc' => 'C99887766'], '{pc:C99887766}');
+        $this->assertSame('Duplicate 1', $this->service->resolvePart($lcsc)?->getName());
+    }
+
+    public function testBarcodesWithoutPartNumber(): void
+    {
+        $lcsc = new LCSCBarcodeScanResult(['on' => 'ORDER', 'qty' => '5'], '{on:ORDER,qty:5}');
+        $this->assertNull($this->service->resolveEntity($lcsc));
+        $this->assertNull($this->service->getCreateInfos($lcsc));
+
+        $tme = TMEBarcodeScanResult::parse('https://www.tme.eu/details/DOES-NOT-EXIST-1');
+        $this->assertNull($this->service->resolveEntity($tme));
+    }
+
+    private function createPart(string $name, string $mpn, ?Manufacturer $manufacturer = null): Part
+    {
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $part = (new Part())->setName($name)->setManufacturerProductNumber($mpn)->setManufacturer($manufacturer);
+        $part->setCategory($em->getRepository(Category::class)->findOneBy([]));
+        $em->persist($part);
+        $em->flush();
+
+        return $part;
+    }
+
+    public function testManufacturerNameOnLabelIsOnlyPreferred(): void
+    {
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $mouser = new EIGP114BarcodeScanResult(['1P' => 'lm358-test', '1V' => 'Texas Instruments']);
+        $tme = TMEBarcodeScanResult::parse('PN:X-1 MFR:TEXAS INSTRUMENTS MPN:LM358-TEST https://www.tme.eu/details/X-1');
+
+        //No part of this manufacturer exists
+        $other = $this->createPart('Other', 'LM358-TEST');
+        $this->assertSame($other, $this->service->resolvePart($mouser));
+        $this->assertSame($other, $this->service->resolvePart($tme));
+
+        //The alternative names of the manufacturer are considered
+        $manufacturer = (new Manufacturer())->setName('TI');
+        $manufacturer->setAlternativeNames(['Texas Instruments']);
+        $em->persist($manufacturer);
+        $part = $this->createPart('TI', 'LM358-TEST', $manufacturer);
+        $this->assertSame($part, $this->service->resolvePart($mouser));
+        $this->assertSame($part, $this->service->resolvePart($tme));
+    }
+
+    public function testDigikeyPartNumberIsComparedWithSupplierPartNumbers(): void
+    {
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $part = $this->createPart('Digikey', '');
+        $orderdetail = (new Orderdetail())->setSupplierPartNr('296-TEST-1-ND');
+        $orderdetail->setSupplier($em->getRepository(Supplier::class)->findOneBy([]));
+        $part->addOrderdetail($orderdetail);
+        $em->flush();
+
+        $this->assertSame($part, $this->service->resolvePart(new EIGP114BarcodeScanResult(['1P' => 'UNKNOWN', '30P' => '296-TEST-1-ND'])));
     }
 }

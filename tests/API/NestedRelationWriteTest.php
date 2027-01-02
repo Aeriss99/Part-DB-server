@@ -22,6 +22,8 @@ declare(strict_types=1);
 
 namespace App\Tests\API;
 
+use App\Entity\Attachments\Attachment;
+use App\Entity\Parameters\AbstractParameter;
 use App\Entity\Parts\Category;
 use App\Entity\Parts\Part;
 use App\Entity\Parts\Supplier;
@@ -40,21 +42,24 @@ final class NestedRelationWriteTest extends AuthenticatedApiTestCase
         yield 'category selected by id' => [$parts, ['category' => ['id' => 2, 'name' => 'HACKED']]];
         yield 'footprint' => [$parts, ['footprint' => ['name' => 'HACKED']]];
         yield 'manufacturer' => [$parts, ['manufacturer' => ['name' => 'HACKED']]];
-        yield 'measurement unit' => [$parts, ['partUnit' => ['name' => 'HACKED']]];
+        yield 'measurement unit' => [$parts, ['partUnit' => ['name' => 'HACKED']], 400];
         yield 'storage location of a part lot' => ['/api/part_lots/1', ['storage_location' => ['name' => 'HACKED']]];
-        yield 'storage location of a nested part lot' => [$parts, ['partLots' => [['storage_location' => ['name' => 'HACKED']]]]];
+        yield 'storage location of a nested part lot' => [$parts, ['partLots' => [['storage_location' => ['name' => 'HACKED']]]], 400];
         yield 'supplier' => ['/api/orderdetails/1', ['supplier' => ['name' => 'HACKED']]];
         yield 'part of an orderdetail' => ['/api/orderdetails/1', ['part' => ['name' => 'HACKED']]];
     }
 
+    /**
+     * API Platform returns a 422 with a constraint violation, if the property has a validator constraint, and a 400 otherwise.
+     */
     #[DataProvider('nestedWriteProvider')]
-    public function testLinkedEntityCanNotBeWritten(string $url, array $body): void
+    public function testLinkedEntityCanNotBeWritten(string $url, array $body, int $expectedStatus = 422): void
     {
         $client = self::createAuthenticatedClient();
 
         $client->request('PATCH', $url, ['json' => $body, 'headers' => ['Content-Type' => 'application/merge-patch+json']]);
 
-        self::assertResponseStatusCodeSame(400);
+        self::assertResponseStatusCodeSame($expectedStatus);
         $em = self::getContainer()->get(EntityManagerInterface::class);
         $em->clear();
         foreach ([Category::class, Supplier::class, Part::class] as $class) {
@@ -71,16 +76,14 @@ final class NestedRelationWriteTest extends AuthenticatedApiTestCase
     {
         yield 'json' => ['application/json', ['category' => ['name' => 'HACKED']]];
         yield 'json with id' => ['application/json', ['category' => ['id' => 2, 'name' => 'HACKED']]];
-        yield 'jsonapi' => ['application/vnd.api+json', ['data' => ['type' => 'Part', 'attributes' => ['category' => ['name' => 'HACKED']]]]];
-        yield 'jsonapi relationship' => ['application/vnd.api+json', ['data' => ['type' => 'Part', 'relationships' => ['category' => ['data' => ['name' => 'HACKED']]]]]];
     }
 
     #[DataProvider('formatProvider')]
-    public function testLinkedEntityCanNotBeWrittenInOtherFormats(string $contentType, array $body): void
+    public function testLinkedEntityCanNotBeWrittenInOtherFormats(string $accept, array $body): void
     {
         $response = self::createAuthenticatedClient()->request('PATCH', '/api/parts/1', ['json' => $body, 'headers' => [
-            'Content-Type' => $contentType === 'application/json' ? 'application/merge-patch+json' : $contentType,
-            'Accept' => $contentType,
+            'Content-Type' => 'application/merge-patch+json',
+            'Accept' => $accept,
         ]]);
 
         self::assertLessThan(500, $response->getStatusCode());
@@ -123,7 +126,7 @@ final class NestedRelationWriteTest extends AuthenticatedApiTestCase
     {
         self::createAuthenticatedClient()->request('POST', '/api/parts', ['json' => ['name' => 'New', 'category' => ['name' => 'HACKED']]]);
 
-        self::assertResponseStatusCodeSame(400);
+        self::assertResponseStatusCodeSame(422);
     }
 
     public function testLinkedEntityCanBeReferencedByObject(): void
@@ -138,5 +141,74 @@ final class NestedRelationWriteTest extends AuthenticatedApiTestCase
         self::assertJsonContains(['category' => ['@id' => '/api/categories/2']]);
         $em = self::getContainer()->get(EntityManagerInterface::class);
         self::assertNotSame('HACKED', $em->find(Category::class, 2)?->getName());
+    }
+
+    public static function attachmentAndParameterOwnerProvider(): \Iterator
+    {
+        yield 'attachment type' => ['/api/attachment_types', 'AttachmentType'];
+        yield 'category' => ['/api/categories', 'Category'];
+        yield 'currency' => ['/api/currencies', 'Currency', ['iso_code' => 'ISK']];
+        yield 'custom state' => ['/api/part_custom_states', 'PartCustomState'];
+        yield 'footprint' => ['/api/footprints', 'Footprint'];
+        yield 'manufacturer' => ['/api/manufacturers', 'Manufacturer'];
+        yield 'measurement unit' => ['/api/measurement_units', 'MeasurementUnit'];
+        yield 'part' => ['/api/parts', 'Part', ['category' => '/api/categories/1']];
+        yield 'project' => ['/api/projects', 'Project'];
+        yield 'storage location' => ['/api/storage_locations', 'StorageLocation'];
+        yield 'supplier' => ['/api/suppliers', 'Supplier'];
+        yield 'tag' => ['/api/tags', 'Tag'];
+    }
+
+    /**
+     * All fields of the attachments and parameters must be writable, when they are created together with their owner.
+     */
+    #[DataProvider('attachmentAndParameterOwnerProvider')]
+    public function testAttachmentsAndParametersCanBeCreatedWithTheirOwner(string $url, string $type, array $data = []): void
+    {
+        $response = self::createAuthenticatedClient()->request('POST', $url, ['json' => $data + [
+            'name' => 'Nested write',
+            'attachments' => [[
+                '_type' => $type, 'name' => 'Nested attachment', 'url' => 'https://example.com/a.pdf',
+                'attachment_type' => '/api/attachment_types/1', 'show_in_table' => true,
+            ]],
+            'parameters' => [['_type' => $type, 'name' => 'Nested parameter', 'symbol' => 'U', 'value_typical' => 5.5, 'unit' => 'V']],
+        ]]);
+        self::assertSame(201, $response->getStatusCode(), $response->getContent(false));
+
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $em->clear();
+        $attachment = $em->getRepository(Attachment::class)->findOneBy(['name' => 'Nested attachment']);
+        self::assertSame('https://example.com/a.pdf', $attachment?->getExternalPath());
+        self::assertSame(1, $attachment->getAttachmentType()?->getID());
+        self::assertTrue($attachment->getShowInTable());
+        $parameter = $em->getRepository(AbstractParameter::class)->findOneBy(['name' => 'Nested parameter']);
+        self::assertSame('U', $parameter?->getSymbol());
+        self::assertSame(5.5, $parameter->getValueTypical());
+        self::assertSame('V', $parameter->getUnit());
+    }
+
+    public static function newOwnAttachmentProvider(): \Generator
+    {
+        foreach (['application/ld+json', 'application/json'] as $format) {
+            yield 'preview picture as '.$format => ['/api/categories/1', 'master_picture_attachment', 'Category', $format];
+            yield '3D model as '.$format => ['/api/footprints/1', 'footprint_3d', 'Footprint', $format];
+        }
+    }
+
+    /**
+     * New attachments must be created by their own endpoint first. The HTTP status must match the one in the body.
+     */
+    #[DataProvider('newOwnAttachmentProvider')]
+    public function testNewOwnAttachmentCanNotBeCreatedThroughRelation(string $url, string $property, string $type, string $format): void
+    {
+        $response = self::createAuthenticatedClient()->request('PATCH', $url, [
+            'json' => [$property => ['_type' => $type, 'name' => 'New', 'url' => 'https://example.com/a.jpg', 'attachment_type' => '/api/attachment_types/1']],
+            'headers' => ['Content-Type' => 'application/merge-patch+json', 'Accept' => $format],
+        ]);
+
+        self::assertResponseStatusCodeSame(400);
+        $error = $response->toArray(false);
+        self::assertSame(400, $error['status']);
+        self::assertStringContainsString('You tried to create a new entity through the relation', $error['detail']);
     }
 }

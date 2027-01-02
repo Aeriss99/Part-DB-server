@@ -26,6 +26,7 @@ use App\Entity\OAuthToken;
 use App\Entity\UserSystem\User;
 use App\Settings\InfoProviderSystem\DigikeySettings;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 
 #[Group('slow')]
@@ -78,6 +79,29 @@ final class SettingsControllerTest extends WebTestCase
         $options = $crawler->filter('select[name$="[language]"] option')->each(fn($node) => $node->attr('value'));
         $this->assertSame(DigikeySettings::SUPPORTED_LANGUAGES, $options);
         $this->assertSelectorTextContains('select[name$="[language]"] option[value="zhs"]', 'Chinese (Simplified)');
+    }
+
+    #[TestWith(['pololu', 'requestDelay'])]
+    #[TestWith(['octopart', 'searchLimit'])]
+    #[TestWith(['trustedparts', 'searchLimit'])]
+    #[TestWith(['adafruit', 'requestDelay'])]
+    #[TestWith(['bambulab', 'requestDelay'])]
+    #[TestWith(['sparkfun', 'requestDelay'])]
+    public function testIntegerProviderSettingsRejectDecimals(string $provider, string $field): void
+    {
+        $client = static::createClient();
+        $this->loginAsAdmin($client);
+
+        $crawler = $client->request('GET', '/en/tools/info_providers/provider/'.$provider.'/settings');
+        $this->assertResponseIsSuccessful();
+
+        //The value must not be cut off to 2 silently
+        $form = $crawler->filter('form[name="form"]')->form();
+        $form['form['.$field.']'] = '2.5';
+        $client->submit($form);
+
+        $this->assertResponseStatusCodeSame(422);
+        $this->assertSelectorTextContains('.invalid-feedback', 'This value is not a valid integer.');
     }
 
     public function testProviderSettingsPageShowsOAuthConnectButtonWithoutToken(): void
@@ -166,5 +190,53 @@ final class SettingsControllerTest extends WebTestCase
             $this->markTestSkipped('User "admin" not found in fixtures');
         }
         $client->loginUser($user);
+    }
+
+    public function testEmptyRequiredSettingsShowAFormError(): void
+    {
+        $client = static::createClient();
+        $this->loginAsAdmin($client);
+        $crawler = $client->request('GET', '/en/settings');
+        self::assertResponseIsSuccessful();
+        $form = $crawler->filter('button[type=submit][name$="[submit]"]')->form();
+
+        //A single space is accepted by the required attribute in the browser
+        $client->submit($form, [
+            'form[miscSettings][ipnSuggestSettings][numberSeparator]' => ' ',
+            'form[system][attachments][maxFileSize]' => '',
+            'form[behavior][table][fullDefaultPageSize]' => '',
+        ]);
+
+        self::assertResponseStatusCodeSame(422);
+        self::assertCount(3, $client->getCrawler()->filter('.invalid-feedback'));
+        self::assertStringContainsString('This value should not be blank.', $client->getCrawler()->filter('.invalid-feedback')->first()->text());
+    }
+
+    public function testOptionalSettingsCanBeEmpty(): void
+    {
+        $client = static::createClient();
+        $this->loginAsAdmin($client);
+        $crawler = $client->request('GET', '/en/settings');
+        $client->submit($crawler->filter('button[type=submit][name$="[submit]"]')->form(), [
+            'form[miscSettings][ipnSuggestSettings][globalPrefix]' => '',
+        ]);
+
+        self::assertResponseIsSuccessful();
+    }
+
+    public function testNewSynonymRowDoesNotReuseExistingIndex(): void
+    {
+        $client = static::createClient();
+        $this->loginAsAdmin($client);
+        $crawler = $client->request('GET', '/en/settings');
+
+        //The row with the index 1 was removed by the user, and the duplicate is not valid
+        $row = ['dataSource' => 'category', 'locale' => 'en', 'translation_singular' => 'Group', 'translation_plural' => 'Groups'];
+        $values = $crawler->filter('button[type=submit][name$="[submit]"]')->form()->getPhpValues();
+        $values['form']['synonyms']['typeSynonyms'] = [0 => $row, 2 => $row];
+        $client->request('POST', '/en/settings', $values);
+
+        self::assertResponseStatusCodeSame(422);
+        self::assertSelectorExists('[data-pages--synonyms-collection-index-value="3"]');
     }
 }

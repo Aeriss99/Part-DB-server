@@ -23,13 +23,16 @@ declare(strict_types=1);
 
 namespace App\ApiPlatform\Filter;
 
+use ApiPlatform\Metadata\Exception\InvalidArgumentException;
 use App\Entity\Base\AbstractStructuralDBElement;
 use App\Services\Trees\NodesListBuilder;
 use Doctrine\ORM\EntityManagerInterface;
-use Symfony\Component\PropertyInfo\Type;
 
 readonly class EntityFilterHelper
 {
+    /** The description of the filter format for the API documentation */
+    public const DESCRIPTION = 'Filter using a comma separated list of element IDs. Use + to include all direct children and ++ to include all children recursively.';
+
     public function __construct(
         private NodesListBuilder $nodesListBuilder,
         private EntityManagerInterface $entityManager)
@@ -37,15 +40,29 @@ readonly class EntityFilterHelper
 
     }
 
-    public function valueToEntityArray(string $value, string $target_class): array
+    /**
+     * Returns the elements for a comma separated list of IDs, see DESCRIPTION for the format.
+     *
+     * @param mixed $value The value of the query parameter. This is an array, if it was passed like ?category[]=1
+     * @throws InvalidArgumentException if the value is not a string (answered with status 400)
+     */
+    public function valueToEntityArray(mixed $value, string $target_class): array
     {
+        if (!is_string($value)) {
+            throw new InvalidArgumentException('The value of an entity filter must be a comma separated list of element IDs.');
+        }
+
         //Convert value to IDs:
         $elements = [];
 
         //Split the given value by comm
         foreach (explode(',', $value) as $id) {
-            if (trim($id) === '') {
+            $id = trim($id);
+            if ($id === '') {
                 continue;
+            }
+            if (preg_match('/^-?\d+\s*\+{0,2}$/D', $id) !== 1) {
+                throw new InvalidArgumentException(sprintf('"%s" is not a valid element ID.', $id));
             }
 
             //Check if the given value ends with a plus, then we want to include all direct children
@@ -59,8 +76,18 @@ readonly class EntityFilterHelper
                 $include_children = true;
             }
 
-            //Get a (shallow) reference to the entitity
-            $element = $this->entityManager->getReference($target_class, (int) $id);
+            //No element can have such an ID, and databases reject it as out of range
+            if (abs((int) $id) > 2147483647) {
+                continue;
+            }
+
+            //A (shallow) reference is enough for the element itself, but its children can only be determined if it exists
+            $element = $include_children || $include_recursive
+                ? $this->entityManager->find($target_class, (int) $id)
+                : $this->entityManager->getReference($target_class, (int) $id);
+            if ($element === null) {
+                continue;
+            }
             $elements[] = $element;
 
             //If $element is not structural we are done
@@ -77,23 +104,5 @@ readonly class EntityFilterHelper
         }
 
         return $elements;
-    }
-
-    public function getDescription(array $properties): array
-    {
-        if ($properties === []) {
-            return [];
-        }
-
-        $description = [];
-        foreach (array_keys($properties) as $property) {
-            $description[(string)$property] = [
-                'property' => $property,
-                'type' => Type::BUILTIN_TYPE_STRING,
-                'required' => false,
-                'description' => 'Filter using a comma seperated list of element IDs. Use + to include all direct children and ++ to include all children recursively.',
-            ];
-        }
-        return $description;
     }
 }

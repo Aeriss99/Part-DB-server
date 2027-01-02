@@ -64,7 +64,7 @@ final class BOMImporterTest extends WebTestCase
         4;"C6";"CP_Radial_D6.3mm_P2.50mm";1;"47uF";;;
         CSV;
 
-        $file = $this->createMock(File::class);
+        $file = $this->createStub(File::class);
         $file->method('getContent')->willReturn($input);
 
         $project = new Project();
@@ -258,6 +258,46 @@ final class BOMImporterTest extends WebTestCase
         $this->assertEquals('Manufacturer', $suggestions['Manufacturer']);
         $this->assertEquals('Part-DB ID', $suggestions['Part-DB ID']);
         $this->assertEquals('Comment', $suggestions['Comment']);
+    }
+
+    public function testGetSuggestedFieldMappingRecognizesPluralNotes(): void
+    {
+        $suggestions = $this->service->getSuggestedFieldMapping(['Notes', 'Comments']);
+
+        $this->assertEquals('Comment', $suggestions['Notes']);
+        $this->assertEquals('Comment', $suggestions['Comments']);
+    }
+
+    public function testGetSuggestedFieldMappingPrefersTheMostSpecificTarget(): void
+    {
+        foreach (['Mouser', 'DigiKey', 'RS'] as $name) {
+            $this->entityManager->persist((new Supplier())->setName($name));
+        }
+        $this->entityManager->flush();
+
+        $expected = [
+            'Manufacturer_Part_Number' => 'MPN',
+            'ManufacturerPartNumber' => 'MPN',
+            'Manufacturer Part' => 'MPN',
+            'MFR_PN' => 'MPN',
+            'Manf#' => 'MPN',
+            'Manufacturers' => 'Manufacturer',
+            'Part Number' => 'Designation',
+            'Component Value' => 'Value',
+            'Number of parts' => 'Quantity',
+            'Qty.' => 'Quantity',
+            'References' => 'Designator',
+            'RefDes' => 'Designator',
+            'PartDB ID' => 'Part-DB ID',
+            'Mouser Part Number' => 'Mouser SPN',
+            'Digikey_PN' => 'DigiKey SPN',
+            'DK Number' => 'DigiKey SPN',
+            'RS PN' => 'RS SPN',
+            'RSPN' => 'RS SPN',
+        ];
+        self::assertSame($expected, $this->service->getSuggestedFieldMapping(array_keys($expected)));
+
+        self::assertSame([], $this->service->getSuggestedFieldMapping(['Compliance', 'Tolerance']));
     }
 
     public function testGetSuggestedFieldMappingWithSuppliers(): void
@@ -846,5 +886,23 @@ final class BOMImporterTest extends WebTestCase
         //The entries are merged, every different comment is kept once
         $this->assertCount(1, $bom_entries);
         $this->assertSame('First note, Value: 10k, Second note', $bom_entries[0]->getComment());
+    }
+
+    public function testStringToBOMEntriesKiCADSchematicKeepsNotesContainedInOtherNotes(): void
+    {
+        $input = "Reference,Value,Notes,Quantity\nR1,10k,Do not populate,1\nR2,10k,populate,1";
+        $bom_entries = $this->service->stringToBOMEntries($input, [
+            'type' => 'kicad_schematic',
+            'field_mapping' => [
+                'Reference' => 'Designator',
+                'Value' => 'Value',
+                'Notes' => 'Comment',
+                'Quantity' => 'Quantity',
+            ],
+            'delimiter' => ',',
+        ]);
+
+        $this->assertCount(1, $bom_entries);
+        $this->assertSame('Do not populate, Value: 10k, populate', $bom_entries[0]->getComment());
     }
 }

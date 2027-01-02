@@ -43,19 +43,21 @@ namespace App\Controller;
 
 use App\Exceptions\InfoProviderNotActiveException;
 use App\Form\LabelSystem\ScanDialogType;
+use App\Services\LabelSystem\BarcodeScanner\AmazonBarcodeScanResult;
 use App\Services\LabelSystem\BarcodeScanner\BarcodeScanResultHandler;
 use App\Services\LabelSystem\BarcodeScanner\BarcodeScanHelper;
 use App\Services\LabelSystem\BarcodeScanner\BarcodeScanResultInterface;
 use App\Services\LabelSystem\BarcodeScanner\BarcodeSourceType;
 use App\Services\LabelSystem\BarcodeScanner\LocalBarcodeScanResult;
 use Doctrine\ORM\EntityNotFoundException;
-use InvalidArgumentException;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\MapQueryParameter;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\UX\Turbo\TurboBundle;
+
+use function Symfony\Component\Translation\t;
 
 /**
  * @see \App\Tests\Controller\ScanControllerTest
@@ -103,7 +105,7 @@ class ScanController extends AbstractController
                     }
 
                     //Try to get an creation URL if possible (only for vendor codes)
-                    $createUrl = $this->buildCreateUrlForScanResult($scan, $returnToScanner ? [
+                    $createUrl = $this->buildCreateUrlForScanResult($scan, $mode === null, $returnToScanner ? [
                         '_redirect' => $this->generateUrl('scan_dialog', ['return_to_scanner' => 1]),
                     ] : []);
                     if ($createUrl !== null) {
@@ -134,7 +136,7 @@ class ScanController extends AbstractController
                     //If no entity is found, try to create an URL for creating a new part (only for vendor codes)
                     $createUrl = null;
                     if ($dbEntity === null) {
-                        $createUrl = $this->buildCreateUrlForScanResult($scan);
+                        $createUrl = $this->buildCreateUrlForScanResult($scan, $mode === null);
                     }
 
                     if (TurboBundle::STREAM_FORMAT === $request->getPreferredFormat()) {
@@ -159,8 +161,12 @@ class ScanController extends AbstractController
         //A Turbo request without a submitted scan form (e.g. Turbo following a redirect back to the scanner) needs the full page
         if ($form->isSubmitted() && TurboBundle::STREAM_FORMAT === $request->getPreferredFormat()) {
             $request->setRequestFormat(TurboBundle::STREAM_FORMAT);
-            //Only send our flash message, so the client can show it without a full page reload
-            return $this->renderBlock('_turbo_control.html.twig', 'flashes');
+            //Only send our flash message, so the client can show it without a full page reload. Also remove the result of the
+            //previous scan, as it does not belong to this barcode
+            return new Response(
+                $this->renderBlockView('_turbo_control.html.twig', 'flashes')
+                .$this->renderBlockView('label_system/scanner/scanner.html.twig', 'scan_results', ['decoded' => null])
+            );
         }
 
         return $this->render('label_system/scanner/scanner.html.twig', [
@@ -183,10 +189,10 @@ class ScanController extends AbstractController
         $type = strtolower($type);
 
         try {
-            $this->addFlash('success', 'scan.qr_success');
-
             if (!isset(BarcodeScanHelper::QR_TYPE_MAP[$type])) {
-                throw new InvalidArgumentException('Unknown type: '.$type);
+                $this->addFlash('warning', 'scan.format_unknown');
+
+                return $this->redirectToRoute('homepage');
             }
             //Construct the scan result manually, as we don't have a barcode here
             $scan_result = new LocalBarcodeScanResult(
@@ -196,9 +202,12 @@ class ScanController extends AbstractController
                 source_type: BarcodeSourceType::INTERNAL
             );
 
-            return $this->redirect($this->resultHandler->getInfoURL($scan_result) ?? throw new EntityNotFoundException("Not found"));
+            $url = $this->resultHandler->getInfoURL($scan_result) ?? throw new EntityNotFoundException("Not found");
+            $this->addFlash('success', 'scan.qr_success');
+
+            return $this->redirect($url);
         } catch (EntityNotFoundException) {
-            $this->addFlash('success', 'scan.qr_not_found');
+            $this->addFlash('warning', 'scan.qr_not_found');
 
             return $this->redirectToRoute('homepage');
         }
@@ -207,18 +216,26 @@ class ScanController extends AbstractController
     /**
      * Builds a URL for creating a new part based on the barcode data, handles exceptions and shows user-friendly error messages if the provider is not active or if there is an error during URL generation.
      * @param BarcodeScanResultInterface $scanResult
+     * @param bool $autoDetected Whether the type of the barcode was detected automatically, and not selected by the user
      * @param array $additionalParameters Additional URL parameters for the creation page (e.g. _redirect)
-     * @return string|null
+     * @return string|null The URL, or null if no part can be created from the barcode (or the user is not allowed to)
      */
-    private function buildCreateUrlForScanResult(BarcodeScanResultInterface $scanResult, array $additionalParameters = []): ?string
+    private function buildCreateUrlForScanResult(BarcodeScanResultInterface $scanResult, bool $autoDetected, array $additionalParameters = []): ?string
     {
+        if (!$this->isGranted('@info_providers.create_parts') || !$this->isGranted('@parts.create')) {
+            return null;
+        }
+
         try {
             return $this->resultHandler->getCreationURL($scanResult, $additionalParameters);
         } catch (InfoProviderNotActiveException $e) {
-            $this->addFlash('error', $e->getMessage());
+            //Every unknown code with 10 letters or digits is detected as Amazon barcode, so the provider is most likely irrelevant
+            if (!($autoDetected && $scanResult instanceof AmazonBarcodeScanResult)) {
+                $this->addFlash('error', t('label_scanner.provider_not_active', ['%provider%' => $e->friendlyName]));
+            }
         } catch (\Throwable) {
             // Don’t break scanning UX if provider lookup fails
-            $this->addFlash('error', 'An error occurred while looking up the provider for this barcode. Please try again later.');
+            $this->addFlash('error', 'label_scanner.provider_error');
         }
 
         return null;

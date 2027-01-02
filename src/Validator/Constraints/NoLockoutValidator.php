@@ -22,19 +22,19 @@ declare(strict_types=1);
 
 namespace App\Validator\Constraints;
 
-use Symfony\Bundle\SecurityBundle\Security;
-use Symfony\Component\Security\Core\User\UserInterface;
+use Doctrine\ORM\EntityManagerInterface;
 use App\Entity\UserSystem\Group;
 use App\Entity\UserSystem\User;
+use App\Services\UserSystem\CurrentUserProvider;
 use App\Services\UserSystem\PermissionManager;
-use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Form\Exception\UnexpectedTypeException;
 use Symfony\Component\Validator\Constraint;
 use Symfony\Component\Validator\ConstraintValidator;
 
 class NoLockoutValidator extends ConstraintValidator
 {
-    public function __construct(protected PermissionManager $resolver, protected Security $security, protected EntityManagerInterface $entityManager)
+    public function __construct(protected PermissionManager $resolver, protected CurrentUserProvider $currentUserProvider,
+        private readonly EntityManagerInterface $entityManager)
     {
     }
 
@@ -54,22 +54,42 @@ class NoLockoutValidator extends ConstraintValidator
 
         //Prevent that a user revokes its own change_permission perm (prevent the user to lock out itself)
         if ($perm_holder instanceof User || $perm_holder instanceof Group) {
-            $user = $this->security->getUser();
+            $user = $this->currentUserProvider->getEffectiveUser();
 
-            if (!$user instanceof UserInterface) {
-                $user = $this->entityManager->getRepository(User::class)->getAnonymousUser();
-            }
-
-            //Check if the change_permission permission has changed from allow to disallow
-            if (($user instanceof User) && !($this->resolver->inherit(
-                        $user,
-                        'users',
-                        'edit_permissions'
-                    ) ?? false)) {
+            //Check if the change_permission permission has changed from allow to disallow. Users who never had it can not
+            //lock out themselves
+            if ($user instanceof User
+                && $this->resolver->inherit($user, 'users', 'edit_permissions') !== true
+                && $this->couldEditPermissionsBefore($user)) {
                 $this->context->addViolation($constraint->message);
             }
         } else {
             throw new \LogicException('The NoLockout constraint can only be used on User or Group objects.');
         }
+    }
+
+    /**
+     * Checks if the given user was allowed to edit permissions according to the data in the database, so without the
+     * changes which are not saved yet.
+     */
+    private function couldEditPermissionsBefore(User $user): bool
+    {
+        $unitOfWork = $this->entityManager->getUnitOfWork();
+
+        $holder = $user;
+        while ($holder !== null) {
+            //The original data is only available for loaded entities
+            $this->entityManager->initializeObject($holder);
+            $original = $unitOfWork->getOriginalEntityData($holder);
+
+            $value = $original['permissions.data']['users']['edit_permissions'] ?? null;
+            if ($value !== null) {
+                return $value;
+            }
+
+            $holder = $original[$holder instanceof User ? 'group' : 'parent'] ?? null;
+        }
+
+        return false;
     }
 }

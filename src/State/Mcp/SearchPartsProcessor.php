@@ -27,11 +27,16 @@ use ApiPlatform\Metadata\Operation;
 use ApiPlatform\State\ProcessorInterface;
 use App\DataTables\Filters\PartSearchFilter;
 use App\Entity\Parts\Part;
+use App\Mcp\DTO\PartSearchInput;
+use App\Repository\PartRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
+use Mcp\Schema\Result\CallToolResult;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 
 readonly class SearchPartsProcessor implements ProcessorInterface
 {
+    use McpToolErrorHandling;
 
     public function __construct(
         private EntityManagerInterface $entityManager,
@@ -39,20 +44,40 @@ readonly class SearchPartsProcessor implements ProcessorInterface
 
     }
 
-    public function process(mixed $data, Operation $operation, array $uriVariables = [], array $context = []): array
+    public function process(mixed $data, Operation $operation, array $uriVariables = [], array $context = []): array|CallToolResult
     {
         if (!$data instanceof PartSearchFilter) {
             return [];
         }
 
-        $qb = $this->entityManager->getRepository(Part::class)->createQueryBuilder('part');
+        return $this->runCatchingExpectedErrors(fn(): array => $this->search($data));
+    }
+
+    /**
+     * @return Part[]
+     */
+    private function search(PartSearchFilter $data): array
+    {
+        $limit = ($data instanceof PartSearchInput ? $data->limit : null) ?? AdvancedSearchPartsProcessor::DEFAULT_LIMIT;
+        if ($limit < 1 || $limit > AdvancedSearchPartsProcessor::MAX_LIMIT) {
+            throw new BadRequestHttpException(sprintf('limit must be between 1 and %d.', AdvancedSearchPartsProcessor::MAX_LIMIT));
+        }
+
+        $repository = $this->entityManager->getRepository(Part::class);
+        $qb = $repository->createQueryBuilder('part');
 
         $data->apply($qb);
         $this->addJoins($qb);
 
         $qb->addGroupBy('part');
+        //Always return the same parts, if there are more results than allowed
+        $qb->orderBy('part.name', \SortDirection::Ascending)->addOrderBy('part.id', \SortDirection::Ascending);
+        $qb->setMaxResults($limit);
 
-        return $qb->getQuery()->getResult();
+        $parts = $qb->getQuery()->getResult();
+        $repository->preloadAssociations($parts, PartRepository::SERIALIZED_ASSOCIATIONS);
+
+        return $parts;
     }
 
     private function addJoins(QueryBuilder $qb): void

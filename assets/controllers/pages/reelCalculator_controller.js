@@ -39,7 +39,7 @@ export default class extends Controller {
             return;
         }
 
-        if (dia_outer**dia_outer < dia_inner**dia_inner) {
+        if (Number(dia_outer) < Number(dia_inner)) {
             AlertSwal.fire({title: this.errorOuterGreaterInnerValue});
             return;
         }
@@ -58,6 +58,9 @@ export default class extends Controller {
 
         //Skip if no part_distance was given
         if (part_distance == "" || part_distance == 0) {
+            //Do not keep the results of the previous calculation
+            document.getElementById('result_parts_per_meter').textContent = '';
+            document.getElementById('result_amount').textContent = '';
             return;
         }
 

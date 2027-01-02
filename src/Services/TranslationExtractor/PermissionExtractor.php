@@ -97,8 +97,8 @@ final class PermissionExtractor implements ExtractorInterface
      *
      * @param  string  $prefix The prefix
      */
-    public function setPrefix(string $prefix): string
+    public function setPrefix(string $prefix): void
     {
-        return '';
+        return;
     }
 }

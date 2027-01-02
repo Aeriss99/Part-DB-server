@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Parts;
 
+use App\Entity\Parts\Part;
 use App\Entity\Parts\StorageLocation;
 use App\Entity\LogSystem\PartStockChangedLogEntry;
 use App\Entity\Parts\PartLot;
@@ -11,6 +12,7 @@ use App\Exceptions\StockConflictException;
 use App\Services\LogSystem\EventCommentHelper;
 use App\Services\LogSystem\EventLogger;
 use App\Services\Misc\TransactionHelper;
+use App\Helpers\AmountHelper;
 use Doctrine\ORM\EntityManagerInterface;
 
 /**
@@ -138,10 +140,7 @@ final readonly class PartLotWithdrawAddHelper
 
         $part = $partLot->getPart();
 
-        //Check whether we have to round the amount
-        if (!$part->useFloatAmount()) {
-            $amount = round($amount);
-        }
+        $amount = $this->roundAmount($part, $amount);
 
         //Ensure that we can withdraw from the part lot
         if ($partLot->isInstockUnknown()) {
@@ -154,9 +153,9 @@ final readonly class PartLotWithdrawAddHelper
                 $amount, $partLot->getAvailableAmount(), $partLot->getAmount(), $partLot->getReservedAmount()));
         }
 
-        //Subtract the amount from the part lot (rounded, so that floating point noise does not accumulate)
+        //Subtract the amount from the part lot (setAmount() removes the floating point noise)
         $oldAmount = $partLot->getAmount();
-        $partLot->setAmount(round($oldAmount - $amount, PartLot::AMOUNT_PRECISION));
+        $partLot->setAmount($oldAmount - $amount);
 
         $event = PartStockChangedLogEntry::withdraw($partLot, $oldAmount, $partLot->getAmount(), $part->getAmountSum() , $comment, $action_timestamp);
         $this->eventLogger->log($event);
@@ -190,10 +189,7 @@ final readonly class PartLotWithdrawAddHelper
 
         $part = $partLot->getPart();
 
-        //Check whether we have to round the amount
-        if (!$part->useFloatAmount()) {
-            $amount = round($amount);
-        }
+        $amount = $this->roundAmount($part, $amount);
 
         //Ensure that we can add to the part lot
         if (!$this->canAdd($partLot)) {
@@ -201,7 +197,7 @@ final readonly class PartLotWithdrawAddHelper
         }
 
         $oldAmount = $partLot->getAmount();
-        $partLot->setAmount(round($oldAmount + $amount, PartLot::AMOUNT_PRECISION));
+        $partLot->setAmount($oldAmount + $amount);
 
         $event = PartStockChangedLogEntry::add($partLot, $oldAmount, $partLot->getAmount(), $part->getAmountSum() , $comment, $action_timestamp);
         $this->eventLogger->log($event);
@@ -212,6 +208,22 @@ final readonly class PartLotWithdrawAddHelper
         }
 
         return $partLot;
+    }
+
+    /**
+     * Rounds the amount to whole pieces if the part is counted that way, otherwise only floating point noise is removed.
+     * @throws \InvalidArgumentException If nothing remains after rounding. This would do nothing, but still be logged as a stock change
+     */
+    private function roundAmount(Part $part, float $amount): float
+    {
+        $amount = AmountHelper::roundForPart($amount, $part);
+        if ($amount <= 0) {
+            throw new \InvalidArgumentException($part->useFloatAmount()
+                ? 'Amount is too small'
+                : 'Amount must be at least one piece, as this part is counted in whole pieces');
+        }
+
+        return $amount;
     }
 
     private function canNotAddException(PartLot $partLot): StockConflictException
@@ -230,8 +242,10 @@ final readonly class PartLotWithdrawAddHelper
      * @param  string|null  $comment A comment describing the reason for the move
      * @param  \DateTimeInterface|null  $action_timestamp The optional timestamp, where the action happened. Useful if the action happened in the past, and the log entry is created afterwards.
      * @param bool  $delete_lot_if_empty If true, the part lot will be deleted if the amount is 0 after the withdrawal.
+     * @param PartStockChangedLogEntry|null  $undone_move The earlier move that is undone by this one, so that it can not be undone again
      */
-    public function move(PartLot $origin, PartLot $target, float $amount, ?string $comment = null, ?\DateTimeInterface $action_timestamp = null, bool $delete_lot_if_empty = false): void
+    public function move(PartLot $origin, PartLot $target, float $amount, ?string $comment = null, ?\DateTimeInterface $action_timestamp = null, bool $delete_lot_if_empty = false,
+        ?PartStockChangedLogEntry $undone_move = null): void
     {
         if ($amount <= 0) {
             throw new \InvalidArgumentException('Amount must be positive');
@@ -244,10 +258,16 @@ final readonly class PartLotWithdrawAddHelper
             throw new StockConflictException('Cannot move stock between different parts!');
         }
 
-        //Check whether we have to round the amount
-        if (!$part->useFloatAmount()) {
-            $amount = round($amount);
+        //This would do nothing, but still be logged as a move
+        if ($origin === $target) {
+            throw new StockConflictException('Cannot move stock from a part lot to itself!');
         }
+
+        if ($undone_move !== null && !$part->useFloatAmount() && round($amount) <= 0) {
+            //Can happen, if the unit of the part was changed since the original move
+            throw new StockConflictException('The moved amount is less than one piece, so it can not be moved back!');
+        }
+        $amount = $this->roundAmount($part, $amount);
 
         //Ensure that we can withdraw from origin and add to target
         if ($origin->isInstockUnknown()) {
@@ -265,12 +285,15 @@ final readonly class PartLotWithdrawAddHelper
 
         $oldOriginAmount = $origin->getAmount();
 
-        //Subtract the amount from the part lot (rounded, so that floating point noise does not accumulate)
-        $origin->setAmount(round($origin->getAmount() - $amount, PartLot::AMOUNT_PRECISION));
+        //Subtract the amount from the part lot (setAmount() removes the floating point noise)
+        $origin->setAmount($origin->getAmount() - $amount);
         //And add it to the target
-        $target->setAmount(round($target->getAmount() + $amount, PartLot::AMOUNT_PRECISION));
+        $target->setAmount($target->getAmount() + $amount);
 
         $event = PartStockChangedLogEntry::move($origin, $oldOriginAmount, $origin->getAmount(), $part->getAmountSum() , $comment, $target, $action_timestamp);
+        if ($undone_move !== null) {
+            $event->setUndoneMove($undone_move);
+        }
         $this->eventLogger->log($event);
 
         //Apply the comment also to global events, so it gets associated with the elementChanged log entry
@@ -302,9 +325,7 @@ final readonly class PartLotWithdrawAddHelper
         $part = $lot->getPart();
 
         //Check whether we have to round the amount
-        if (!$part->useFloatAmount()) {
-            $actualAmount = round($actualAmount);
-        }
+        $actualAmount = AmountHelper::roundForPart($actualAmount, $part);
 
         $oldAmount = $lot->getAmount();
         //Clear any unknown status when doing a stocktake, as we now have a known amount

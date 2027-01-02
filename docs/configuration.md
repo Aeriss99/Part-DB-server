@@ -67,12 +67,6 @@ bundled with Part-DB. Set `DATABASE_MYSQL_SSL_VERIFY_CERT` if you want to accept
 * `DATABASE_EMULATE_NATURAL_SORT` (default 0) (env only): If set to 1, Part-DB will emulate natural sorting, even if the database 
   does not support it natively. However this is much slower than the native sorting, and contain bugs or quirks, so use
   it only, if you have to.
-* `DATABASE_SQLITE_ENFORCE_FOREIGN_KEYS` (default 0) (env only): If set to 1 and a SQLite database is used, foreign key
-  constraints are enforced (`PRAGMA foreign_keys = ON`). SQLite does not enforce them by default. Disabled by default for
-  backwards compatibility with existing installations that may contain data which is not strictly foreign-key-consistent.
-  Before enabling this on an existing installation, run `bin/console partdb:database:check-sqlite-foreign-keys` to check
-  whether any existing rows would already violate a foreign key constraint (add `--fix` to try to resolve them
-  automatically). See the [console commands documentation](usage/console_commands.md) for details.
 * `DEFAULT_LANG`: The default language to use server-wide (when no language is explicitly specified by a user or via
   language chooser). Must be something like `en`, `de`, `fr`, etc.
 * `DEFAULT_TIMEZONE`: The default timezone to use globally, when a user has no timezone specified. Must be something
@@ -118,6 +112,9 @@ bundled with Part-DB. Set `DATABASE_MYSQL_SSL_VERIFY_CERT` if you want to accept
     * `datastructure_edit`: Edit operation of an existing data structure (e.g. category, manufacturer, ...)
     * `datastructure_delete`: Delete operation of an existing data structure (e.g. category, manufacturer, ...)
     * `datastructure_create`: Creation of a new data structure (e.g. category, manufacturer, ...)
+* `ALLOW_PASSWORDLESS_LOGIN` (default `0`): Set this to 1 to allow users to log in with a security key or passkey only, instead of
+  using their password and second factor. Every user has to enable this for their keys in the user settings. If it is disabled
+  again, the keys can only be used as second factor, so ensure that the affected users still know their password.
 * `CHECK_FOR_UPDATES` (default `1`): Set this to 0 if you do not want Part-DB to connect to GitHub to check for new
   versions, or if your server cannot connect to the internet.
 * `APP_SECRET` (env only): A secret key used by Symfony for cryptographic operations — signing cookies, generating
@@ -181,7 +178,7 @@ bundled with Part-DB. Set `DATABASE_MYSQL_SSL_VERIFY_CERT` if you want to accept
 * `TABLE_PARTS_DEFAULT_COLUMNS`: The columns in parts tables, which are visible by default (when loading table for first
   time).
   Also specify the default order of the columns. This is a comma separated list of column names. Available columns
-  are: `name`, `id`, `ipn`, `description`, `category`, `footprint`, `manufacturer`, `storage_location`, `amount`, `supplier`, `supplier_part_number`, `minamount`, `partUnit`, `partCustomState`, `addedDate`, `lastModified`, `needs_review`, `favorite`, `manufacturing_status`, `manufacturer_product_number`, `mass`, `tags`, `attachments`, `edit`.
+  are: `name`, `id`, `ipn`, `description`, `category`, `footprint`, `manufacturer`, `storage_location`, `amount`, `reserved_amount`, `available_amount`, `supplier_available_amount`, `supplier`, `supplier_part_number`, `minamount`, `partUnit`, `partCustomState`, `addedDate`, `lastModified`, `needs_review`, `favorite`, `manufacturing_status`, `manufacturer_product_number`, `mass`, `gtin`, `si_value`, `tags`, `attachments`, `eda_reference`, `eda_value`, `eda_status`, `edit`.
 
 ### History/Eventlog-related settings
 
@@ -253,6 +250,10 @@ access token via a login-and-consent flow instead of a manually created API toke
 
 ### SAML SSO settings (all env only)
 
+{: .warning }
+> [OpenID Connect]({% link installation/oidc_sso.md %}) is the recommended SSO method. The support for SAML might be
+> discontinued in a future version of Part-DB.
+
 The following settings can be used to enable and configure Single-Sign on via SAML. This allows users to log in to
 Part-DB without entering a username and password, but instead they are redirected to a SAML Identity Provider (IdP) and
 are logged in automatically. This is especially useful when you want to use Part-DB in a company, where all users have
@@ -262,7 +263,7 @@ file is not backed up by the backup script, so you have to back up it manually, 
 want to edit it on docker, you have to map the file to a volume.
 
 * `SAML_ENABLED`: When this is set to 1, SAML SSO is enabled and the SSO Login button is shown in the login form. You
-  have to configure the SAML settings below before you can use this feature.
+  have to configure the SAML settings below before you can use this feature. It can not be enabled together with OIDC.
 * `SAML_BEHIND_PROXY`: Set this to 1, if Part-DB is behind a reverse proxy. See [here]({% link installation/reverse-proxy.md %})
   for more information. Otherwise, leave it to 0 (default.)
 * `SAML_ROLE_MAPPING`: A [JSON](https://en.wikipedia.org/wiki/JSON)-encoded map which specifies how Part-DB should
@@ -291,6 +292,27 @@ want to edit it on docker, you have to map the file to a volume.
   in `SAML_SP_X509_CERT`. This is the value you have configured for the Part-DB client in your IdP. It should start
   with `MIIE` and end with `=`. IdPs like keycloak allows you to generate a public/private key pair for the client which
   you can set up here and in the `SAML_SP_X509_CERT` setting.
+
+### OpenID Connect (OIDC) SSO settings (all env only)
+
+The following settings can be used to enable and configure Single-Sign on via OpenID Connect. This is the recommended
+SSO method. See [here]({% link installation/oidc_sso.md %}) for more information.
+
+* `OIDC_ENABLED` (default `0`): When this is set to 1, SSO via OIDC is enabled and the SSO Login button is shown in the
+  login form. It can not be enabled together with SAML.
+* `OIDC_ISSUER`: The issuer URL of your identity provider. It must use HTTPS.
+* `OIDC_LOGIN_URL`: The URL of the login page of your identity provider. This is only required if it is on another domain
+  than the issuer.
+* `OIDC_CLIENT_ID`: The ID of the client, which you have configured for Part-DB in your identity provider.
+* `OIDC_CLIENT_SECRET`: The secret of this client.
+* `OIDC_SCOPES` (default `openid profile email`): The scopes requested from the identity provider, separated by spaces.
+* `OIDC_USERNAME_CLAIM` (default `preferred_username`): The claim used as username in Part-DB. Its value must be unique,
+  and users must not be able to change it themselves.
+* `OIDC_ROLES_CLAIM` (default `groups`): The claim which contains the roles or groups of the user.
+* `OIDC_ROLE_MAPPING`: A JSON-encoded map from the roles of the user to the IDs of Part-DB groups. It has the same format
+  as `SAML_ROLE_MAPPING`.
+* `OIDC_UPDATE_GROUP_ON_LOGIN` (default `1`): When this is enabled, the group of the user is updated on every login.
+  Otherwise, it is only assigned on the first login.
 
 ### Information provider settings
 

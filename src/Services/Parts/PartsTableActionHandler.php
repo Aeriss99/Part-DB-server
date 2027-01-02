@@ -38,6 +38,7 @@ use App\Entity\Parts\PartLot;
 use Doctrine\ORM\EntityManagerInterface;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\RedirectResponse;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 
@@ -63,7 +64,8 @@ final readonly class PartsTableActionHandler
      */
     public function idStringToArray(string $ids): array
     {
-        $id_array = explode(',', $ids);
+        //Skip everything which is not an ID (e.g. empty strings), as PostgreSQL rejects them in integer columns
+        $id_array = array_filter(explode(',', $ids), ctype_digit(...));
 
         $repo = $this->entityManager->getRepository(Part::class);
 
@@ -79,8 +81,9 @@ final readonly class PartsTableActionHandler
     {
         if ($action === 'add_to_project') {
             return new RedirectResponse(
-                $this->urlGenerator->generate('project_add_parts', [
-                    'id' => $target_id,
+                //If no project was selected, it can be chosen on the next page
+                $this->urlGenerator->generate($target_id !== null ? 'project_add_parts' : 'project_add_parts_no_id', [
+                    ...($target_id !== null ? ['id' => $target_id] : []),
                     'parts' => implode(',', array_map(static fn (Part $part) => $part->getID(), $selected_parts)),
                     '_redirect' => $redirect_url
                 ])
@@ -109,21 +112,20 @@ implode(',', array_map(static fn (PartLot $lot) => $lot->getID(), $part->getPart
         //When action starts with "export_" we have to redirect to the export controller
         $matches = [];
         if (preg_match('/^export_(json|yaml|xml|csv|csv_escaped|xlsx)$/', $action, $matches)) {
-            $ids = implode(',', array_map(static fn (Part $part) => $part->getID(), $selected_parts));
             $level = match ($target_id) {
                 2 => 'extended',
                 3 => 'full',
                 default => 'simple',
             };
 
-
+            //The IDs of many parts are too long for a URL: with this status code, the browser sends the submitted form
+            //(which contains the IDs) again to the new URL
             return new RedirectResponse(
                 $this->urlGenerator->generate('parts_export', [
                     'format' => $matches[1],
                     'level' => $level,
-                    'ids' => $ids,
-                    '_redirect' => $redirect_url
-                ])
+                ]),
+                Response::HTTP_TEMPORARY_REDIRECT
             );
         }
 
@@ -138,12 +140,11 @@ implode(',', array_map(static fn (PartLot $lot) => $lot->getID(), $part->getPart
         }
 
         if ($action === 'bulk_info_provider_refresh') {
-            $ids = implode(',', array_map(static fn (Part $part) => $part->getID(), $selected_parts));
+            //This creates a new job, so it must be a CSRF protected POST request: with this status code, the browser sends
+            //the submitted form (with the IDs and the CSRF token) again to the new URL
             return new RedirectResponse(
-                $this->urlGenerator->generate('bulk_info_provider_refresh', [
-                    'ids' => $ids,
-                    '_redirect' => $redirect_url
-                ])
+                $this->urlGenerator->generate('bulk_info_provider_refresh'),
+                Response::HTTP_TEMPORARY_REDIRECT
             );
         }
 
@@ -167,6 +168,31 @@ implode(',', array_map(static fn (PartLot $lot) => $lot->getID(), $part->getPart
             );
         }
 
+        //The element, which should be assigned to the parts
+        $target_class = match ($action) {
+            'change_category' => Category::class,
+            'change_footprint' => Footprint::class,
+            'change_manufacturer' => Manufacturer::class,
+            'change_unit' => MeasurementUnit::class,
+            'change_location' => StorageLocation::class,
+            default => null,
+        };
+        //Check the permission before looking the target up, so that it can not be found out which IDs exist without it
+        $target_permission = match ($action) {
+            'change_category' => '@categories.read',
+            'change_footprint' => '@footprints.read',
+            'change_manufacturer' => '@manufacturers.read',
+            'change_unit' => '@measurement_units.read',
+            'change_location' => '@storelocations.read',
+            default => null,
+        };
+        if ($target_permission !== null) {
+            $this->denyAccessUnlessGranted($target_permission);
+        }
+        $target = $target_class !== null && $target_id !== null ? $this->entityManager->find($target_class, $target_id) : null;
+        //No target removes the current value (a category is always required), but a deleted element must not do that
+        $target_missing = $target_class !== null && $target === null && ($target_id !== null || $action === 'change_category');
+
         //Iterate over the parts and apply the action to it:
         foreach ($selected_parts as $part) {
             if (!$part instanceof Part) {
@@ -175,6 +201,22 @@ implode(',', array_map(static fn (PartLot $lot) => $lot->getID(), $part->getPart
 
             //We modify parts, so you have to have the permission to modify it
             $this->denyAccessUnlessGranted('edit', $part);
+
+            if ($target_missing) {
+                $errors[] = [
+                    'part' => $part,
+                    'message' => t('parts.table.action_handler.error.target_not_found'),
+                ];
+                continue;
+            }
+
+            if ($target?->isNotSelectable()) {
+                $errors[] = [
+                    'part' => $part,
+                    'message' => t('parts.table.action_handler.error.target_not_selectable', ['%target%' => $target->getFullPath()]),
+                ];
+                continue;
+            }
 
             switch ($action) {
                 case 'favorite':
@@ -207,19 +249,19 @@ implode(',', array_map(static fn (PartLot $lot) => $lot->getID(), $part->getPart
                     break;
                 case 'change_category':
                     $this->denyAccessUnlessGranted('@categories.read');
-                    $part->setCategory($this->entityManager->find(Category::class, $target_id));
+                    $part->setCategory($target);
                     break;
                 case 'change_footprint':
                     $this->denyAccessUnlessGranted('@footprints.read');
-                    $part->setFootprint(null === $target_id ? null : $this->entityManager->find(Footprint::class, $target_id));
+                    $part->setFootprint($target);
                     break;
                 case 'change_manufacturer':
                     $this->denyAccessUnlessGranted('@manufacturers.read');
-                    $part->setManufacturer(null === $target_id ? null : $this->entityManager->find(Manufacturer::class, $target_id));
+                    $part->setManufacturer($target);
                     break;
                 case 'change_unit':
                     $this->denyAccessUnlessGranted('@measurement_units.read');
-                    $part->setPartUnit(null === $target_id ? null : $this->entityManager->find(MeasurementUnit::class, $target_id));
+                    $part->setPartUnit($target);
                     break;
                 case 'change_location':
                     $this->denyAccessUnlessGranted('@storelocations.read');
@@ -235,12 +277,12 @@ implode(',', array_map(static fn (PartLot $lot) => $lot->getID(), $part->getPart
                         }
 
                         $part_lot = $part_lots->first();
-                        $part_lot->setStorageLocation(null === $target_id ? null : $this->entityManager->find(StorageLocation::class, $target_id));
+                        $part_lot->setStorageLocation($target);
                     } else { //Create a new part lot if there are none
                         $part_lot = new PartLot();
                         $part_lot->setPart($part);
                         $part_lot->setInstockUnknown(true); //We do not know how many parts are in stock, so we set it to true
-                        $part_lot->setStorageLocation(null === $target_id ? null : $this->entityManager->find(StorageLocation::class, $target_id));
+                        $part_lot->setStorageLocation($target);
                         $this->entityManager->persist($part_lot);
                     }
                     break;

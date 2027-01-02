@@ -1,24 +1,23 @@
+# yaml-language-server: $schema=../schema.json
 doctrine:
     dbal:
         url: '%env(resolve:DATABASE_URL)%'
-
-        # Required for DAMA doctrine test bundle
-        use_savepoints: true
 
         # IMPORTANT: You MUST configure your server version,
         # either here or in the DATABASE_URL env var (see .env file)
 
         types:
-            # UTC datetimes
+            # Map date/datetime variants to DBAL's native UTC types so values are always stored
+            # and read back in UTC without depending on session timezone.
             datetime:
-                class: App\Doctrine\Types\UTCDateTimeType
+                class: Doctrine\DBAL\Types\DateTimeUtcType
             date:
-                class: App\Doctrine\Types\UTCDateTimeType
+                class: Doctrine\DBAL\Types\DateTimeUtcType
 
             datetime_immutable:
-                class: App\Doctrine\Types\UTCDateTimeImmutableType
+                class: Doctrine\DBAL\Types\DateTimeUtcImmutableType
             date_immutable:
-                class: App\Doctrine\Types\UTCDateTimeImmutableType
+                class: Doctrine\DBAL\Types\DateTimeUtcImmutableType
 
             big_decimal:
                 class: App\Doctrine\Types\BigDecimalType
@@ -29,26 +28,18 @@ doctrine:
 
         schema_filter: ~^(?!internal)~
         # Only enable this when needed
-        profiling_collect_backtrace: false
+        profiling_collect_backtrace: '%kernel.debug%'
 
     orm:
-        auto_generate_proxy_classes: true
-        enable_lazy_ghost_objects: true
-        report_fields_where_declared: true
         validate_xml_mapping: true
-        naming_strategy: doctrine.orm.naming_strategy.underscore_number_aware
+        naming_strategy: doctrine.orm.naming_strategy.underscore
         identity_generation_preferences:
             Doctrine\DBAL\Platforms\PostgreSQLPlatform: identity
         auto_mapping: true
-        controller_resolver:
-            auto_mapping: true
         mappings:
             App:
-                type: attribute
-                is_bundle: false
                 dir: '%kernel.project_dir%/src/Entity'
                 prefix: 'App\Entity'
-                alias: App
 
         dql:
             string_functions:
@@ -59,6 +50,8 @@ doctrine:
                 array_position: App\Doctrine\Functions\ArrayPosition
                 ilike: App\Doctrine\Functions\ILike
                 si_value_sort: App\Doctrine\Functions\SiValueSort
+            numeric_functions:
+                round_amount: App\Doctrine\Functions\RoundAmount
 
 when@test:
     doctrine:
@@ -69,8 +62,6 @@ when@test:
 when@prod: &prod
     doctrine:
         orm:
-            auto_generate_proxy_classes: false
-            proxy_dir: '%kernel.build_dir%/doctrine/orm/Proxies'
             query_cache_driver:
                 type: pool
                 pool: doctrine.system_cache_pool
@@ -78,12 +69,11 @@ when@prod: &prod
                 type: pool
                 pool: doctrine.result_cache_pool
 
-    framework:
-        cache:
-            pools:
-                doctrine.result_cache_pool:
-                    adapter: cache.app
-                doctrine.system_cache_pool:
-                    adapter: cache.system
+    cache:
+        pools:
+            doctrine.result_cache_pool:
+                adapter: cache.app
+            doctrine.system_cache_pool:
+                adapter: cache.system
 
 when@docker: *prod

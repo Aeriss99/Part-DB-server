@@ -26,12 +26,14 @@ use App\Entity\Contracts\LogWithCommentInterface;
 use App\Entity\Contracts\LogWithEventUndoInterface;
 use App\Entity\LogSystem\AbstractLogEntry;
 use App\Entity\LogSystem\CollectionElementDeleted;
+use App\Entity\LogSystem\ConfigChangedLogEntry;
 use App\Entity\LogSystem\DatabaseUpdatedLogEntry;
 use App\Entity\LogSystem\ElementCreatedLogEntry;
 use App\Entity\LogSystem\ElementDeletedLogEntry;
 use App\Entity\LogSystem\ElementEditedLogEntry;
 use App\Entity\LogSystem\ExceptionLogEntry;
 use App\Entity\LogSystem\LegacyInstockChangedLogEntry;
+use App\Entity\LogSystem\LoginFailedLogEntry;
 use App\Entity\LogSystem\PartStockChangedLogEntry;
 use App\Entity\LogSystem\PartStockChangeType;
 use App\Entity\LogSystem\SecurityEventLogEntry;
@@ -111,6 +113,19 @@ class LogEntryExtraFormatter
             $array['log.user_login.ip'] = htmlspecialchars($context->getIPAddress());
         }
 
+        if ($context instanceof LoginFailedLogEntry) {
+            $array['log.login_failed.reason'] = htmlspecialchars($this->translator->trans($context->getReason()->getTranslationKey()));
+            $array['log.user_login.ip'] = htmlspecialchars($context->getIPAddress());
+            if ($context->isLimitReached()) {
+                $array[] = htmlspecialchars($this->translator->trans('log.login_failed.limit_reached'));
+            }
+        }
+
+        if ($context instanceof ConfigChangedLogEntry && $context->getSettingsName() !== null) {
+            $array['log.config_changed.settings'] = htmlspecialchars($context->getSettingsName());
+            $array['log.element_edited.changed_fields'] = htmlspecialchars(implode(', ', array_keys($context->getNewData())));
+        }
+
         if ($context instanceof ExceptionLogEntry) {
             $array[] = sprintf(
                 '<i>%s</i> %s:%d : %s',
@@ -172,7 +187,7 @@ class LogEntryExtraFormatter
         if ($context instanceof CollectionElementDeleted) {
             $array['log.collection_deleted.deleted'] = sprintf(
                 '%s: %s (%s)',
-                $this->elementTypeNameGenerator->getLocalizedTypeLabel($context->getDeletedElementClass($this->entityConfigRegistry)),
+                $this->elementTypeNameGenerator->typeLabel($context->getDeletedElementClass($this->entityConfigRegistry)),
                 htmlspecialchars($context->getOldName() ?? (string) $context->getDeletedElementID()),
                 htmlspecialchars($context->getCollectionName())
             );
@@ -194,7 +209,7 @@ class LogEntryExtraFormatter
             }
             if ($context->getInstockChangeType() === PartStockChangeType::MOVE) {
                 $array['log.part_stock_changed.move_target'] =
-                    htmlspecialchars($this->elementTypeNameGenerator->getLocalizedTypeLabel(PartLot::class))
+                    htmlspecialchars($this->elementTypeNameGenerator->typeLabel(PartLot::class))
                     .' ' . $context->getMoveToTargetID();
             }
             if ($context->getActionTimestamp() !== null) {
